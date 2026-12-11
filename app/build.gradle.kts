@@ -25,6 +25,10 @@ val configuredAbiFilters = (findProperty("releaseAbiFilters") as? String)
     ?.filter { it.isNotEmpty() }
     ?: listOf("arm64-v8a", "x86_64")
 
+// Gitee 附件小于 100 MB 时可选启用 legacy JNI 打包，允许压缩 .so。
+// 普通构建保持 extractNativeLibs=false 与未压缩原生库。
+val legacyJniPackaging = findProperty("releaseLegacyJni") == "true"
+
 android {
     namespace = "com.ssjq.english"
     compileSdk {
@@ -84,6 +88,10 @@ android {
             }
         }
     }
+    packaging {
+        jniLibs.useLegacyPackaging = legacyJniPackaging
+    }
+
     compileOptions {
         // backdrop 1.0.0 的字节码是 Java 21(class major 65)，编译级别不得低于 21
         sourceCompatibility = JavaVersion.VERSION_21
