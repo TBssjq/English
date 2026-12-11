@@ -103,7 +103,7 @@ app/src/
 
 > 设备序列号包含冒号时，AGP 9.4.1 会把全部通过的 `connectedDebugAndroidTest` 误判为失败。可改用 `emulator-5554` 之类无冒号序列号的本地模拟器，或执行 `adb shell am instrument -r -w com.ssjq.english.test/androidx.test.runner.AndroidJUnitRunner` 直接读取 `OK (5 tests)` 结果。
 
-> ⚠️ **不要改动的东西**：backdrop 库为**源码集成**，请勿换回 Maven 依赖；相关版本约束与踩坑记录见 [`TODO.md`](./TODO.md) 的「技术约束」章节。改动玻璃相关代码后务必跑 release，确认 R8 未误删 backdrop 类。
+> ⚠️ **不要改动的东西**：backdrop 库为**源码集成**，请勿换回 Maven 依赖；相关版本约束与踩坑记录见 [`DEVELOPMENT.md`](./DEVELOPMENT.md)。改动玻璃相关代码后务必跑 release，确认 R8 未误删 backdrop 类。
 
 ---
 
@@ -135,8 +135,6 @@ keyPassword=你的别名密码
 | 文件 | 说明 |
 |---|---|
 | [`DEVELOPMENT.md`](./DEVELOPMENT.md) | 开发文档（分层 / 存储 / 核心流程 / 约定 / 测试 / 发布 / 排障） |
-| [`design.md`](./design.md) | 需求描述 |
-| [`TODO.md`](./TODO.md) | 技术约束与历史交接记录 |
 | [`log.json`](./log.json) | 更新日志 |
 | `english.json` | 应用内「检查更新」数据（版本 / 下载地址 / 更新说明） |
 | `english.log.json` | 应用内「更新公告」数据 |

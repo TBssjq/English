@@ -1,6 +1,6 @@
 # 开发文档
 
-面向接手本项目的开发者。项目介绍与功能清单见 [`README.md`](./README.md)，玻璃组件的底层约束见 [`TODO.md`](./TODO.md) 的「技术约束」，需求背景见 [`design.md`](./design.md)。
+面向接手本项目的开发者。项目介绍与功能清单见 [`README.md`](./README.md)。
 
 ---
 
