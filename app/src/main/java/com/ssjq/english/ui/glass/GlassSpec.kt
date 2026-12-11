@@ -48,7 +48,6 @@ data class GlassPalette(
     val shadowColor: Color,
     val glowColor: Color,
     val accent: Color,
-    val blobAlphas: List<Float>,
 )
 
 private val LightGlassPalette = GlassPalette(
@@ -62,7 +61,6 @@ private val LightGlassPalette = GlassPalette(
     shadowColor = Color.Black.copy(alpha = 0.24f),
     glowColor = Color.Black.copy(alpha = 0.22f),
     accent = Color(0xFF2563EB),
-    blobAlphas = listOf(0.62f, 0.56f, 0.50f, 0.42f),
 )
 
 private val DarkGlassPalette = GlassPalette(
@@ -76,7 +74,6 @@ private val DarkGlassPalette = GlassPalette(
     shadowColor = Color.Black.copy(alpha = 0.52f),
     glowColor = Color.White.copy(alpha = 0.26f),
     accent = Color(0xFFB0C6FF),
-    blobAlphas = listOf(0.62f, 0.56f, 0.50f, 0.42f),
 )
 
 val LocalGlassPalette = staticCompositionLocalOf { LightGlassPalette }
@@ -122,6 +119,9 @@ object GlassQuality {
     /** 关闭特效或低端设备时移除高光、外阴影、内阴影这三类额外 GraphicsLayer */
     val decorationsEnabled: Boolean get() = effectsOn && !lowRam
 
+    /** 棱镜光学（色散边缘、锥形环、焦散扫光）总开关：特效关闭或低端设备时整层停用 */
+    val prismEnabled: Boolean get() = effectsOn && !lowRam
+
     val blurRadius: Dp get() = 10.dp
 
     /**
@@ -156,6 +156,9 @@ private fun BackdropEffectScope.effectiveLensHeight(base: Dp): Float {
  * 构造稳定的玻璃 modifier。backdrop 库按 lambda 引用判断节点是否变化，
  * 每次重组新建 effects / highlight / shadow 都会重新录制背景采样。
  * 这里把整条 modifier 链缓存起来，并在低端档位移除装饰层、色散与深度折射。
+ *
+ * [prism] 描述这个表面启用哪些跟随触点的棱镜光学项；顶部的柔光与顶边高光
+ * 属于静态项，由 [GlassQuality.prismEnabled] 统一控制。
  */
 @Composable
 fun rememberGlassSurfaceModifier(
@@ -172,13 +175,18 @@ fun rememberGlassSurfaceModifier(
     enableLens: Boolean = true,
     enableVibrancy: Boolean = true,
     enableChromaticAberration: Boolean = true,
+    prism: PrismSpec = PrismSpec(),
 ): Modifier {
     val decorations = GlassQuality.decorationsEnabled
+    val prismOn = GlassQuality.prismEnabled
     val palette = currentGlassPalette()
+    val prismColors = prismColors(palette.isDark)
+    // 静态表面不创建 PrismFocus，避免每张卡片维护三个 Animatable 和指针监听
+    val focus = if (prism == PrismSpec.None) null else rememberPrismFocus()
     return remember(
         backdrop, shape, blurRadius, lensHeight, lensAmount, surfaceColor, overlayColor,
         highlight, shadow, innerShadow, enableLens, enableVibrancy,
-        enableChromaticAberration, decorations, palette,
+        enableChromaticAberration, decorations, palette, prism, prismOn, prismColors, focus,
     ) {
         val shapeBlock: () -> Shape = { shape }
         val highlightBlock: (() -> Highlight?)? =
@@ -187,7 +195,7 @@ fun rememberGlassSurfaceModifier(
             if (decorations && shadow != null) { { shadow } } else null
         val innerShadowBlock: (() -> InnerShadow?)? =
             if (decorations && innerShadow != null) { { innerShadow } } else null
-        Modifier.drawBackdrop(
+        val glass = Modifier.drawBackdrop(
             backdrop = backdrop,
             shape = shapeBlock,
             effects = {
@@ -231,17 +239,6 @@ fun rememberGlassSurfaceModifier(
                     ) {
                         translate(-shift, 0f) { drawBackdrop() }
                     }
-                    clipRect(left = 0f, top = 0f, right = size.width, bottom = band) {
-                        translate(0f, shift) { drawBackdrop() }
-                    }
-                    clipRect(
-                        left = 0f,
-                        top = size.height - band,
-                        right = size.width,
-                        bottom = size.height,
-                    ) {
-                        translate(0f, -shift) { drawBackdrop() }
-                    }
                 }
             },
             onDrawSurface = {
@@ -264,8 +261,16 @@ fun rememberGlassSurfaceModifier(
                     color = palette.listBorder.copy(alpha = if (palette.isDark) 0.32f else 0.55f),
                     style = Stroke(width = (if (palette.isDark) 1.4.dp else 1.1.dp).toPx()),
                 )
+                if (prismOn) {
+                    drawPrismLayers(shape, focus, prism, prismColors, palette.isDark)
+                }
             },
         )
+        if (prismOn && focus != null && prism != PrismSpec.None) {
+            Modifier.prismFocus(focus).then(glass)
+        } else {
+            glass
+        }
     }
 }
 
@@ -297,13 +302,4 @@ object GlassShapes {
     val BottomBar: Shape get() = bottomBarShape
 
     val TopBarBlock: () -> Shape = { topBarShape }
-}
-
-/** 背景光斑统一参数，避免全局层与各页面层采样底色不一致。 */
-object GlassBackdropSpec {
-
-    val blobSizes = listOf(280.dp, 220.dp, 190.dp, 160.dp)
-
-    @Composable
-    fun blobAlphas(): List<Float> = currentGlassPalette().blobAlphas
 }

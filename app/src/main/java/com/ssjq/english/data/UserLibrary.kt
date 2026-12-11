@@ -69,9 +69,12 @@ object UserLibrary {
     private const val PREF_NAME = "user_library"
     const val KEY_WRONG = "wrong_words"
     const val KEY_FAVORITE = "favorites"
+    /** 错题累计答对次数：JSON 对象 {sourceId: count}，独立 key 以便旧版错题数据零迁移 */
+    private const val KEY_WRONG_PROGRESS = "wrong_correct_progress"
     private const val KEY_STUDY_INDEX = "study_index_"   // +dbName
     private const val KEY_AUTO_FAV = "auto_favorite_"     // +dbName
     private const val KEY_AUTO_PLAY = "quiz_auto_play"    // 测验自动发音
+    private const val KEY_SENTENCE_VISIBLE = "quiz_sentence_visible" // 例句听力题是否显示例句文本
     private const val KEY_CATEGORY_ORDER = "category_order" // 主页分类自定义顺序
 
     @Volatile
@@ -97,6 +100,12 @@ object UserLibrary {
             // 即使条数相同，也要把旧版 dbName 后缀与重复项规范化后写回，
             // 否则错题本与测验错题集会因同一词的两个标识继续分裂
             writeList(key, parsed)
+        }
+        val progressRaw = prefs.getString(KEY_WRONG_PROGRESS, null)
+        if (progressRaw != null && runCatching { JSONObject(progressRaw) }.isFailure) {
+            // 计数表损坏时清空：老错题退回「还需答对 5 次」，不会误判达标
+            wrongProgressCache = null
+            prefs.edit { remove(KEY_WRONG_PROGRESS) }
         }
         val orderRaw = prefs.getString(KEY_CATEGORY_ORDER, null) ?: return
         if (runCatching { JSONArray(orderRaw) }.isFailure) {
@@ -180,6 +189,15 @@ object UserLibrary {
         prefs.edit { putBoolean(KEY_AUTO_PLAY, enabled) }
     }
 
+    // ---------- 例句听力题：是否显示例句文本 ----------
+
+    /** 例句听力题是否在题面上显示例句文本，默认关闭：关闭时只朗读，考验纯听力 */
+    fun sentenceVisibleEnabled(): Boolean = prefs.getBoolean(KEY_SENTENCE_VISIBLE, false)
+
+    fun setSentenceVisible(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_SENTENCE_VISIBLE, enabled) }
+    }
+
     // ---------- 主页分类顺序 ----------
 
     /**
@@ -210,7 +228,12 @@ object UserLibrary {
 
     // ---------- 错题本 ----------
 
-    /** 写操作统一加锁：读-改-写不是原子操作，并发调用会丢更新 */
+    /**
+     * 写入错题本。
+     *
+     * 答错意味着「这一轮重新开始」：已累计的答对次数必须清零，
+     * 否则用户先答对 4 次、再答错一次、又答对 1 次就会被误判达标移出。
+     */
     @Synchronized
     fun addWrong(entry: WordEntry) {
         val normalized = entry.copy(dbName = canonicalDb(entry.dbName))
@@ -219,13 +242,86 @@ object UserLibrary {
             list.add(normalized)
             writeList(KEY_WRONG, list)
         }
+        resetWrongCorrect(normalized.sourceId)
     }
 
+    /**
+     * 移出错题本（自动路径与手动路径共用同一道闸）。
+     * 累计答对次数未达到 [WrongBookPolicy.CLEAR_THRESHOLD] 时拒绝并返回 false，
+     * 调用方据此给出「还需答对 N 次」的提示。
+     */
     @Synchronized
-    fun removeWrong(dbName: String, wordId: String) {
-        val db = canonicalDb(dbName)
-        val list = readListSafe(KEY_WRONG)
-        writeList(KEY_WRONG, list.filterNot { it.sourceId == WordSource.id(db, wordId) })
+    fun removeWrong(dbName: String, wordId: String): Boolean {
+        val key = WordSource.id(canonicalDb(dbName), wordId)
+        if (!WrongBookPolicy.shouldClear(wrongProgressMap()[key])) return false
+        dropWrong(key)
+        return true
+    }
+
+    /** 是否可以现在移出（错题本手动删除按钮据此决定弹窗口径） */
+    fun canClearWrong(dbName: String, wordId: String): Boolean =
+        WrongBookPolicy.shouldClear(wrongProgressMap()[WordSource.id(canonicalDb(dbName), wordId)])
+
+    /** 错题已累计答对次数（0..阈值）；旧数据无记录视为 0 */
+    fun wrongCorrectCount(dbName: String, wordId: String): Int =
+        WrongBookPolicy.normalize(wrongProgressMap()[WordSource.id(canonicalDb(dbName), wordId)])
+
+    /** 还差几次答对才能移出错题本；已达标返回 0 */
+    fun wrongRemainingToClear(dbName: String, wordId: String): Int =
+        WrongBookPolicy.remaining(wrongProgressMap()[WordSource.id(canonicalDb(dbName), wordId)])
+
+    /** 一次「答对」的结果：累计次数、是否已移出、还需几次 */
+    data class WrongCorrectOutcome(
+        val tracked: Boolean,
+        val correctCount: Int,
+        val removed: Boolean,
+        val remaining: Int,
+    )
+
+    /**
+     * 答对一次：给错题累计次数 +1，只有达到阈值才真正移出错题本。
+     *
+     * 只有本就在错题本里的词才计数 —— 普通题目答对不该在计数表里留下垃圾条目。
+     * 计数写入与条目移出在同一把锁内完成，避免两条并发答对各自读到旧值而少算一次。
+     */
+    @Synchronized
+    fun recordWrongCorrect(dbName: String, wordId: String): WrongCorrectOutcome {
+        val key = WordSource.id(canonicalDb(dbName), wordId)
+        if (readListSafe(KEY_WRONG).none { it.sourceId == key }) {
+            return WrongCorrectOutcome(
+                tracked = false,
+                correctCount = 0,
+                removed = false,
+                remaining = WrongBookPolicy.CLEAR_THRESHOLD,
+            )
+        }
+        val progress = wrongProgressMap()
+        val next = WrongBookPolicy.afterCorrect(progress[key])
+        val removed = WrongBookPolicy.shouldClear(next)
+        if (removed) {
+            dropWrong(key)
+        } else {
+            progress[key] = next
+            writeWrongProgress(progress)
+        }
+        return WrongCorrectOutcome(
+            tracked = true,
+            correctCount = next,
+            removed = removed,
+            remaining = WrongBookPolicy.remaining(next),
+        )
+    }
+
+    /** 移出错题本并从计数表清理（调用方需持有锁或位于锁内方法） */
+    private fun dropWrong(key: String) {
+        val progress = wrongProgressMap()
+        if (progress.remove(key) != null) writeWrongProgress(progress)
+        writeList(KEY_WRONG, readListSafe(KEY_WRONG).filterNot { it.sourceId == key })
+    }
+
+    private fun resetWrongCorrect(key: String) {
+        val progress = wrongProgressMap()
+        if (progress.remove(key) != null) writeWrongProgress(progress)
     }
 
     fun isWrong(dbName: String, wordId: String): Boolean {
@@ -369,6 +465,47 @@ object UserLibrary {
             KEY_WRONG -> wrongCache = list
             KEY_FAVORITE -> favCache = list
         }
+    }
+
+    /**
+     * 错题累计答对次数表（sourceId → 次数）。
+     *
+     * 与错题列表分开存：旧版本的错题 JSON 里没有这个字段，
+     * 单独用 key 可以把「结构升级」变成「多读一个 key」，不需要迁移老数据，
+     * 也不会因为导入导出旧备份而丢掉阈值语义（旧备份一律视为 0 次）。
+     * 缓存与错题列表一样在写入时同步更新，列表每行读进度不会反复反序列化。
+     */
+    @Volatile
+    private var wrongProgressCache: MutableMap<String, Int>? = null
+
+    @Synchronized
+    private fun wrongProgressMap(): MutableMap<String, Int> {
+        wrongProgressCache?.let { return it }
+        val map = LinkedHashMap<String, Int>()
+        val raw = prefs.getString(KEY_WRONG_PROGRESS, null)
+        if (raw != null) {
+            runCatching {
+                val obj = JSONObject(raw)
+                obj.keys().forEach { rawKey ->
+                    val count = WrongBookPolicy.normalize(obj.optInt(rawKey, 0))
+                    if (count > 0) map[WordSource.canonicalSourceId(rawKey)] = count
+                }
+            }
+        }
+        wrongProgressCache = map
+        return map
+    }
+
+    @Synchronized
+    private fun writeWrongProgress(map: Map<String, Int>) {
+        val obj = JSONObject()
+        map.forEach { (key, value) ->
+            val count = WrongBookPolicy.normalize(value)
+            if (count > 0) obj.put(key, count)
+        }
+        // 计数与错题列表同属「复习成果」，用 commit 保证进程被杀前落盘
+        prefs.edit(commit = true) { putString(KEY_WRONG_PROGRESS, obj.toString()) }
+        wrongProgressCache = LinkedHashMap(map)
     }
 
     /** 只读场景使用的解析 */

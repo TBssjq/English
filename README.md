@@ -2,7 +2,7 @@
 
 一款基于 **Jetpack Compose** 与 **液态玻璃（Liquid Glass）** 视觉风格的 Android 英语单词学习应用。内置 81 个离线词库，提供词卡学习、多种测验模式、疯狂刷题、打卡成就、错题本/收藏夹与数据导入导出。
 
-> 应用名：English ｜ 包名：`com.ssjq.english` ｜ 当前版本：2.4
+> 应用名：English ｜ 包名：`com.ssjq.english` ｜ 当前版本：3.0
 
 ---
 
@@ -144,3 +144,11 @@ keyPassword=你的别名密码
 ## 更新日志
 
 见 [`log.json`](./log.json)。
+
+## 许可证
+
+Copyright (C) 2026 English contributors.
+
+本项目采用 GNU General Public License v3.0 only（GPL-3.0-only）发布。完整许可证文本见 [`LICENSE`](./LICENSE)。
+
+第三方组件许可见 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)，其中 `backdrop` 使用 Apache License 2.0，`llama.cpp` 使用 MIT License。第三方组件继续适用其各自许可证。

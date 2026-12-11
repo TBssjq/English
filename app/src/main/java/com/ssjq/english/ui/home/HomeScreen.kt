@@ -4,12 +4,16 @@ package com.ssjq.english.ui.home
 
 import android.content.Intent
 import android.widget.Toast
+import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.background
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,21 +36,20 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.SwapVert
-import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -54,7 +57,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
@@ -71,25 +73,32 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import com.ssjq.english.R
 import com.ssjq.english.data.CheckInManager
 import com.ssjq.english.data.ReviewScheduler
@@ -98,16 +107,24 @@ import com.ssjq.english.data.LibraryCatalog
 import com.ssjq.english.data.LibraryCategory
 import com.ssjq.english.data.LibrarySubcategory
 import com.ssjq.english.data.SearchResultItem
+import com.ssjq.english.data.StudyTipEngine
 import com.ssjq.english.data.UserLibrary
 import com.ssjq.english.data.UserManager
+import com.ssjq.english.ai.LocalAiPreferences
+import com.ssjq.english.ai.embed.EmbeddedAiHost
+import com.ssjq.english.ui.embed.EmbeddedHomeDailyTip
+import com.ssjq.english.ui.embed.rememberEmbeddedTipsEnabled
+import com.ssjq.english.data.ThemePreference
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.ssjq.english.ui.glass.LocalAppBackdrop
 import com.ssjq.english.ui.nav.LibraryType
 import com.ssjq.english.ui.common.FancyToast
+import com.ssjq.english.ui.common.LiquidGlassDialog
 import com.ssjq.english.ui.common.LiquidGlassListItem
 import com.ssjq.english.ui.glass.GlassQuality
 import com.ssjq.english.ui.glass.GlassShapes
+import com.ssjq.english.ui.glass.MochiGlassTier
 import com.ssjq.english.ui.glass.glassTopBar
 import com.ssjq.english.ui.glass.glassTopBarColors
 import com.ssjq.english.ui.common.performExport
@@ -126,12 +143,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** 悬浮球默认位置：用可用拖动区域的比例表示，默认贴近右下但不压住底部导航 */
+private const val DEFAULT_BALL_X = 0.86f
+private const val DEFAULT_BALL_Y = 0.70f
+
 @Composable
 fun HomeScreen(
     onPickDatabase: (String) -> Unit,
     onOpenCheckIn: () -> Unit = {},
     onOpenAbout: () -> Unit = {},
     onOpenCrazyQuiz: () -> Unit = {},
+    /** 打开本地 AI 助手页（离线对话，模型需要在应用内下载）；参数为开场问题 */
+    onOpenLocalAi: (String) -> Unit = {},
     onStartReview: (String, List<String>) -> Unit,
     onStartStudy: (String) -> Unit,
     /** 打开错题本 / 收藏夹；第三个参数为是否直接展示全部词库的条目 */
@@ -145,8 +168,15 @@ fun HomeScreen(
     var bookVersion by remember { mutableStateOf(0) }
     val currentBook = remember(bookVersion) { UserManager.getCurrentBook() }
     // 是否已选定词库且未主动展开全部词库
-    var showAllBooks by remember { mutableStateOf(false) }
+    var showAllBooks by rememberSaveable { mutableStateOf(false) }
     val showFullCatalog = currentBook == null || showAllBooks
+
+    // 浏览全部词库时系统返回键先退回当前词库视图：
+    // 旧实现该状态下返回键落到「再按一次退出」，页面又只有分类树，
+    // 用户会以为无路可退，只能强行点一个词库离开
+    BackHandler(enabled = showAllBooks && currentBook != null) {
+        showAllBooks = false
+    }
 
     fun shareApp() {
         val intent = Intent(Intent.ACTION_SEND).apply {
@@ -169,6 +199,12 @@ fun HomeScreen(
     var isEditingOrder by remember { mutableStateOf(false) }
     // 当前排序中的分类列表（编辑模式下修改，保存后写入 SP）
     var editedOrder by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    // 排序编辑页的系统返回键等同于页面内「取消」：丢弃未保存的排序并退出编辑
+    BackHandler(enabled = isEditingOrder) {
+        isEditingOrder = false
+        editedOrder = emptyList()
+    }
     // 导出数据弹窗
     var showExportDialog by remember { mutableStateOf(false) }
     var importExportMessage by remember { mutableStateOf<String?>(null) }
@@ -229,6 +265,9 @@ fun HomeScreen(
         homeScope.launch {
             val snapshot = runCatching {
                 withContext(Dispatchers.IO) {
+                    // 逐题上报在单线程异步执行，先等排队的写入落地，
+                    // 否则刚做完测验或疯狂刷题回到首页时会读到旧缓存、待复习数量不变
+                    runCatching { ReviewScheduler.awaitIdle() }
                     val book = UserManager.getCurrentBook()
                     val due = if (book != null) ReviewScheduler.dueWordIds(book) else emptyList()
                     Triple(
@@ -335,6 +374,30 @@ fun HomeScreen(
         streakDays > 0 -> "欢迎回来，连续 $streakDays 天"
         else -> "欢迎背单词"
     }
+    val homeTip = remember(
+        dueReviewIds.size,
+        wrongTotal,
+        remainingWords,
+        streakDays,
+        goalReached,
+    ) {
+        StudyTipEngine.forHome(
+            dueCount = dueReviewIds.size,
+            wrongCount = wrongTotal,
+            remainingWords = remainingWords,
+            streakDays = streakDays,
+            goalReached = goalReached,
+        )
+    }
+    // AI 悬浮球开关：只控制首页可拖动的 AI 入口，与嵌入式提示总开关互不影响
+    val assistantBallEnabled = LocalAiPreferences.isStartupTipEnabled()
+    // 嵌入式 AI 提示总开关：一关首页每日一句、单词详情提示与答错辨析全部隐藏，
+    // 答错辨析是总开关下的子项，总开关关闭时它不再生效。
+    // 状态取自 EmbeddedAiHost 的统一状态源，开关切换后同一帧生效，关闭时同步停止进行中的生成
+    val embeddedTipsEnabled = rememberEmbeddedTipsEnabled()
+    var wrongAnswerTipEnabled by remember {
+        mutableStateOf(LocalAiPreferences.isWrongAnswerTipEnabled())
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
@@ -363,11 +426,9 @@ fun HomeScreen(
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = MaterialTheme.colorScheme.onSurface,
-                                        // 欢迎语必须完整显示：不换行、不加省略号，
-                                        // 左侧头像已替换为用户名，标题可用宽度足够
+                                        // 大字体下允许省略，避免文字压到右侧溢出菜单
                                         maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Visible,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -382,8 +443,7 @@ fun HomeScreen(
                                                 MaterialTheme.colorScheme.onSurfaceVariant
                                             },
                                             maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Visible,
+                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
                                         Spacer(Modifier.width(6.dp))
@@ -409,7 +469,18 @@ fun HomeScreen(
                             }
                         },
                         navigationIcon = {
-                            if (!isEditingOrder && !hasFilter) {
+                            // 浏览全部词库时必须给出固定可见的返回控件：
+                            // 旧实现只在列表首项放一个可点卡片，滚动后即消失，
+                            // 自动化节点里也常抓不到，用户只能靠系统返回键
+                            if (showAllBooks && currentBook != null) {
+                                IconButton(onClick = { showAllBooks = false }) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "返回当前词库",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            } else if (!isEditingOrder && !hasFilter) {
                                 // 左上角改为显示当前用户名（点击仍进入「关于与检查更新」）。
                                 // 用户名限宽 110dp，超长才省略，避免把右侧标题再次挤扁。
                                 Text(
@@ -516,7 +587,61 @@ fun HomeScreen(
                             value = filter,
                             onValueChange = { filter = it },
                             backdrop = liquidBackdrop,
-                            modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
+                            modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
+                        )
+                    }
+                }
+            },
+            // 每日打卡入口固定在底部（悬浮底栏之上）：它原来是列表里的一个 item，
+            // 大字体或小高度屏下会被后续内容顶出可视区，甚至完全滚不到。
+            // 移到 Scaffold.bottomBar 后高度计入 innerPadding，列表不会被它遮挡
+            bottomBar = {
+                if (!isEditingOrder) {
+                    val stats = checkInStats
+                    val checkedIn = stats.isCheckedInToday
+                    // 打卡数字滚动增长，打卡成功的反馈不只靠颜色变化
+                    val shownDays by animateIntAsState(stats.totalDays, label = "checkInDays")
+                    val shownWords by animateIntAsState(stats.totalWordsLearned, label = "checkInWords")
+                    val shownStreak by animateIntAsState(stats.longestStreak, label = "checkInStreak")
+                    val checkInTint = if (checkedIn) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.secondary
+                    }
+                    val onCheckInTint = if (checkedIn) {
+                        MaterialTheme.colorScheme.onTertiary
+                    } else {
+                        MaterialTheme.colorScheme.onSecondary
+                    }
+                    LiquidButton(
+                        onClick = onOpenCheckIn,
+                        backdrop = liquidBackdrop,
+                        // 高度只做下限：大字体下两行文案更高时按钮自动撑开，不裁字
+                        height = 72.dp,
+                        tint = checkInTint,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.pvz_wateringcan),
+                            contentDescription = null,
+                            modifier = Modifier.size(26.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "累计 $shownDays 天 · $shownWords 词 · 最长 $shownStreak 天",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = onCheckInTint.copy(alpha = 0.8f),
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = onCheckInTint,
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }
@@ -525,11 +650,180 @@ fun HomeScreen(
             LazyColumn(
                 state = rememberLazyListState(),
                 modifier = Modifier.padding(padding).fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp),
             ) {
-                // 顶部迷你设置条：深色模式（三态）+ 玻璃特效开关
-                // 列表内所有 item 都显式给 key：条目会随筛选条件整体增删，
+                // 浏览全部词库时的返回入口：旧实现在该状态没有任何返回控件，
+                // 顶栏与底栏都不提供退路，用户只能点一个词库才能离开
+                if (showAllBooks && currentBook != null && !isEditingOrder) item(key = "back-to-book") {
+                    LiquidCard(
+                        backdrop = liquidBackdrop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        shape = GlassShapes.Item,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showAllBooks = false }
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "返回",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "返回当前词库",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    currentBook,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 当前学习词库 + 开始学习：提升到列表最前，确保首屏即可点击，无需滚动；
+                // 搜索时让位给搜索结果，不再占据结果上方
+                if (showEntryCards && !showFullCatalog) item(key = "current-book-panel") {
+                    val book = currentBook
+                    CurrentBookPanel(
+                        backdrop = liquidBackdrop,
+                        dbName = book,
+                        dueCount = dueReviewIds.size,
+                        onStartStudy = {
+                            UserManager.setCurrentBook(book)
+                            onStartStudy(book)
+                        },
+                        onStartReview = { onStartReview(book, dueReviewIds) },
+                        onBrowseAll = { showAllBooks = true },
+                        wrongTotal = wrongTotal,
+                        favoriteTotal = favoriteTotal,
+                        onOpenWrong = { onOpenLibrary(book, LibraryType.WRONG, true) },
+                        onOpenFavorite = { onOpenLibrary(book, LibraryType.FAVORITE, true) },
+                    )
+                }
+
+                // 每日一句 AI 小提示：按词库每天只生成一次并本地缓存，跨天自动刷新；
+                // 模型未就绪或生成失败时退回静态学习提示，不出现空白。
+                // 搜索时隐藏，关闭「AI 提示」后 enabled 为 false，卡片立即消失并停止生成
+                if (showEntryCards && !showFullCatalog) item(key = "home-daily-tip") {
+                    EmbeddedHomeDailyTip(
+                        dbName = currentBook,
+                        bookName = currentBook,
+                        dueCount = dueReviewIds.size,
+                        wrongCount = wrongTotal,
+                        remainingWords = remainingWords,
+                        goalWords = safeDailyGoal,
+                        streakDays = streakDays,
+                        fallbackMessage = homeTip.message,
+                        enabled = embeddedTipsEnabled,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+
+                // 疯狂刷题入口（液态玻璃按钮）
+                if (showEntryCards) item(key = "crazy-quiz-entry") {
+                    LiquidButton(
+                        onClick = onOpenCrazyQuiz,
+                        backdrop = liquidBackdrop,
+                        height = 84.dp,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                    ) {
+                        // 疯狂刷题：PvZ 星星弹片，保留原色，尺寸与原矢量图标一致
+                        Image(
+                            painter = painterResource(R.drawable.pvz_star),
+                            contentDescription = null,
+                            modifier = Modifier.size(28.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "疯狂刷题",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onError,
+                            )
+                            Text(
+                                "挑战词汇极限，获得评分等级",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onError.copy(alpha = 0.8f),
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onError,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+
+                // 本地 AI 助手入口已改为应用内可拖动悬浮球，列表中的横条入口移除，避免重复与占位
+
+                // 每日打卡入口已上移到 Scaffold.bottomBar 固定显示：
+                // 列表内固定的打卡卡在大字体/小高度屏下会被挤出可视区
+
+                // 导出数据入口（液态玻璃按钮）
+                if (showEntryCards) item(key = "export-entry") {
+                    LiquidButton(
+                        onClick = { showExportDialog = true },
+                        backdrop = liquidBackdrop,
+                        height = 72.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                    ) {
+                        // 导出数据：PvZ 钱袋，暗示把学习资产「打包带走」
+                        Image(
+                            painter = painterResource(R.drawable.pvz_moneybag),
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "导出全部数据",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                "包含使用天数、成就、错题本、收藏夹",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+
+                // 设置条：深色模式（三态）+ 玻璃特效开关。
+                // 原先排在列表首位，两行开关约占 66dp，会把「疯狂刷题」挤出首屏；
+                // 现下移到列表末尾，功能与入口完全保留，把首屏让给核心操作
                 // key 保证节点身份稳定，滚动位置与内部状态不被牵连
                 if (showEntryCards) item(key = "settings-bar") {
                     // lambda 必须稳定：LiquidToggle 内部以 selected 为 LaunchedEffect 的 key，
@@ -557,34 +851,44 @@ fun HomeScreen(
                                     .padding(horizontal = 12.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(
-                                    Icons.Filled.DarkMode,
-                                    contentDescription = "深色模式",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    "深色模式",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    // 固定标签宽度：两行的状态小字（深色 / 折射与色散）落在同一列，
-                                    // 旧实现按文字实际宽度排在标签后，两行缩进不一致，看着松散
-                                    modifier = Modifier.width(72.dp),
-                                )
-                                Text(
-                                    when (darkThemeMode) {
-                                        true -> "深色"
-                                        false -> "浅色"
-                                        null -> "跟随系统"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(Modifier.weight(1f))
+                                // 只有左侧文案区响应「三态循环」；右侧自动按钮与开关各自处理点击。
+                                // 旧实现把整行设为 clickable，开关和自动按钮的点击会冒泡到行上，
+                                // 一次点击执行两次状态写入：从浅色点开关会直接跳到「跟随系统」。
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(40.dp)
+                                        .clickable {
+                                            UserManager.setDarkThemeMode(
+                                                ThemePreference.next(darkThemeMode),
+                                            )
+                                        },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        Icons.Filled.DarkMode,
+                                        contentDescription = "深色模式",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "深色模式",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        // 固定标签宽度：两行的状态小字（深色 / 折射与色散）落在同一列，
+                                        // 旧实现按文字实际宽度排在标签后，两行缩进不一致，看着松散
+                                        modifier = Modifier.width(72.dp),
+                                    )
+                                    Text(
+                                        ThemePreference.label(darkThemeMode),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                                 if (darkThemeMode != null) {
                                     TextButton(
                                         onClick = { UserManager.setDarkThemeMode(null) },
@@ -606,6 +910,12 @@ fun HomeScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    // 同样整行可点，点「玻璃特效」文字也能切换开关
+                                    .clickable {
+                                        val next = !glassEffect
+                                        UserManager.setGlassEffectEnabled(next)
+                                        GlassQuality.setEffectsEnabled(next)
+                                    }
                                     .padding(horizontal = 12.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -637,166 +947,121 @@ fun HomeScreen(
                                     backdrop = liquidBackdrop,
                                 )
                             }
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                            )
+                            // AI 提示总开关：关掉后首页每日一句、单词详情提示、答错辨析与就地提问入口
+                            // 全部隐藏，界面回到纯本地状态。
+                            // 写入口统一走 EmbeddedAiHost.setTipsEnabled：同时落盘偏好、更新统一状态源，
+                            // 并在关闭时释放推理引擎、停止进行中的生成
+                            val aiToggleSelected = remember(embeddedTipsEnabled) {
+                                { embeddedTipsEnabled }
+                            }
+                            val aiToggleOnSelect = remember {
+                                { v: Boolean -> EmbeddedAiHost.setTipsEnabled(v) }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        EmbeddedAiHost.setTipsEnabled(!embeddedTipsEnabled)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Filled.SmartToy,
+                                    contentDescription = "AI 提示",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "AI 提示",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.width(72.dp),
+                                )
+                                Text(
+                                    if (embeddedTipsEnabled) "本地生成" else "已关闭",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.weight(1f))
+                                LiquidToggle(
+                                    selected = aiToggleSelected,
+                                    onSelect = aiToggleOnSelect,
+                                    backdrop = liquidBackdrop,
+                                )
+                            }
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                            )
+                            // 答错辨析子开关：只在总开关打开时可切换，避免关了总开关还能单独开
+                            val wrongToggleSelected = remember(wrongAnswerTipEnabled) {
+                                { wrongAnswerTipEnabled && embeddedTipsEnabled }
+                            }
+                            val wrongToggleOnSelect = remember(embeddedTipsEnabled) {
+                                { v: Boolean ->
+                                    if (embeddedTipsEnabled) {
+                                        wrongAnswerTipEnabled = v
+                                        LocalAiPreferences.setWrongAnswerTipEnabled(v)
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (embeddedTipsEnabled) {
+                                            val next = !wrongAnswerTipEnabled
+                                            wrongAnswerTipEnabled = next
+                                            LocalAiPreferences.setWrongAnswerTipEnabled(next)
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Filled.SmartToy,
+                                    contentDescription = "答错辨析",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "答错辨析",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.width(72.dp),
+                                )
+                                Text(
+                                    when {
+                                        !embeddedTipsEnabled -> "总开关关闭"
+                                        wrongAnswerTipEnabled -> "一句话辨析"
+                                        else -> "已关闭"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.weight(1f))
+                                LiquidToggle(
+                                    selected = wrongToggleSelected,
+                                    onSelect = wrongToggleOnSelect,
+                                    backdrop = liquidBackdrop,
+                                )
+                            }
                         }
                     }
                 }
-
-                // 当前学习词库 + 开始学习：提升到列表最前，确保首屏即可点击，无需滚动
-                if (currentBook != null && !showFullCatalog) item(key = "current-book-panel") {
-                    val book = currentBook
-                    CurrentBookPanel(
-                        backdrop = liquidBackdrop,
-                        dbName = book,
-                        dueCount = dueReviewIds.size,
-                        onStartStudy = {
-                            UserManager.setCurrentBook(book)
-                            onStartStudy(book)
-                        },
-                        onStartReview = { onStartReview(book, dueReviewIds) },
-                        onBrowseAll = { showAllBooks = true },
-                        wrongTotal = wrongTotal,
-                        favoriteTotal = favoriteTotal,
-                        onOpenWrong = { onOpenLibrary(book, LibraryType.WRONG, true) },
-                        onOpenFavorite = { onOpenLibrary(book, LibraryType.FAVORITE, true) },
-                    )
-                }
-
-                // 疯狂刷题入口（液态玻璃按钮）
-                if (showEntryCards) item(key = "crazy-quiz-entry") {
-                    LiquidButton(
-                        onClick = onOpenCrazyQuiz,
-                        backdrop = liquidBackdrop,
-                        height = 76.dp,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                    ) {
-                        Icon(
-                            Icons.Filled.Star,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onError,
-                            modifier = Modifier.size(28.dp),
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "疯狂刷题",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.onError,
-                            )
-                            Text(
-                                "挑战词汇极限，获得评分等级",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onError.copy(alpha = 0.8f),
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Icon(
-                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onError,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                }
-
-                // 每日打卡入口（液态玻璃按钮）
-                item(key = "checkin-entry") {
-                    val stats = checkInStats
-                    val checkedIn = stats.isCheckedInToday
-                    val tint = if (checkedIn) {
-                        MaterialTheme.colorScheme.tertiary
-                    } else {
-                        MaterialTheme.colorScheme.secondary
-                    }
-                    val onTint = if (checkedIn) {
-                        MaterialTheme.colorScheme.onTertiary
-                    } else {
-                        MaterialTheme.colorScheme.onSecondary
-                    }
-                    LiquidButton(
-                        onClick = onOpenCheckIn,
-                        backdrop = liquidBackdrop,
-                        height = 76.dp,
-                        tint = tint,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                    ) {
-                        Icon(
-                            Icons.Filled.LocalFireDepartment,
-                            contentDescription = null,
-                            tint = onTint,
-                            modifier = Modifier.size(26.dp),
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                if (checkedIn) "今日已打卡 · 累计 ${stats.currentStreak} 天"
-                                else "今日还未打卡 · 去学习打卡",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = onTint,
-                            )
-                            Text(
-                                "累计 ${stats.totalDays} 天 · ${stats.totalWordsLearned} 词 · 最长 ${stats.longestStreak} 天",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = onTint.copy(alpha = 0.8f),
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Icon(
-                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = onTint,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                }
-
-                // 导出数据入口（液态玻璃按钮）
-                if (showEntryCards) item(key = "export-entry") {
-                    LiquidButton(
-                        onClick = { showExportDialog = true },
-                        backdrop = liquidBackdrop,
-                        height = 72.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                    ) {
-                        Icon(
-                            Icons.Filled.Save,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(24.dp),
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "导出全部数据",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                "包含使用天数、成就、错题本、收藏夹",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Icon(
-                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                }
-
-                // 外观设置：液态玻璃面板 + 库自带 LiquidToggle
 
                 if (hasFilter) {
                     // 单词搜索结果（跨所有词库）
@@ -987,10 +1252,92 @@ fun HomeScreen(
                 }
             }
         }
+        // 本地 AI 玻璃小球：与 Scaffold 同层叠加，只在应用窗口内绘制，不申请悬浮窗权限；
+        // 支持拖动并记住位置（按可用区域比例存 SharedPreferences，换分辨率或横竖屏也不跑偏），
+        // 点击直接进入本地 AI，开场问题仍沿用首页即时提示（homeTip.aiPrompt）。
+        // 只由「显示 AI 悬浮球」开关控制，与「AI 提示」总开关相互独立：
+        // 关闭「AI 提示」不再隐藏悬浮球，悬浮球本身只负责打开完整 AI 对话
+        if (!isEditingOrder && assistantBallEnabled) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val density = LocalDensity.current
+                val ballSize = 60.dp
+                val ballPx = with(density) { ballSize.toPx() }
+                val edgePx = with(density) { 8.dp.toPx() }
+                // 可用拖动区域：容器内缩进一个球径与边距后的剩余范围
+                val areaWidth = (constraints.maxWidth - ballPx - edgePx * 2).coerceAtLeast(1f)
+                val areaHeight = (constraints.maxHeight - ballPx - edgePx * 2).coerceAtLeast(1f)
+
+                val savedPosition = remember { LocalAiPreferences.loadAssistantBallPosition() }
+                var ballOffset by remember(areaWidth, areaHeight) {
+                    mutableStateOf(
+                        Offset(
+                            x = areaWidth * (savedPosition?.first ?: DEFAULT_BALL_X),
+                            y = areaHeight * (savedPosition?.second ?: DEFAULT_BALL_Y),
+                        ),
+                    )
+                }
+                var dragging by remember { mutableStateOf(false) }
+
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                x = (ballOffset.x + edgePx).roundToInt(),
+                                y = (ballOffset.y + edgePx).roundToInt(),
+                            )
+                        }
+                        .size(ballSize)
+                        .pointerInput(areaWidth, areaHeight) {
+                            detectDragGestures(
+                                onDragStart = { dragging = true },
+                                onDragEnd = {
+                                    dragging = false
+                                    LocalAiPreferences.saveAssistantBallPosition(
+                                        ballOffset.x / areaWidth,
+                                        ballOffset.y / areaHeight,
+                                    )
+                                },
+                                onDragCancel = { dragging = false },
+                            ) { change, dragAmount ->
+                                change.consume()
+                                ballOffset = Offset(
+                                    x = (ballOffset.x + dragAmount.x).coerceIn(0f, areaWidth),
+                                    y = (ballOffset.y + dragAmount.y).coerceIn(0f, areaHeight),
+                                )
+                            }
+                        },
+                ) {
+                    LiquidCard(
+                        backdrop = liquidBackdrop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .alpha(if (dragging) 0.85f else 1f),
+                        shape = CircleShape,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                                .clickable { onOpenLocalAi(homeTip.aiPrompt) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Filled.SmartToy,
+                                contentDescription = "本地 AI 助手（可拖动调整位置）",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
     }
 
     if (showExportDialog) {
         com.ssjq.english.ui.common.ImportExportDialog(
+            backdrop = liquidBackdrop,
             visible = showExportDialog,
             onDismiss = { showExportDialog = false },
             onExportRequested = { uri, scope, groupName, dbName, contentType ->
@@ -1023,91 +1370,98 @@ fun HomeScreen(
 
     // 每日学习目标：今日学习量已记录在打卡数据里，这里只调整目标值
     if (showGoalPicker) {
-        AlertDialog(
+        LiquidGlassDialog(
+            backdrop = liquidBackdrop,
             onDismissRequest = { showGoalPicker = false },
-            title = { Text("每日学习目标", fontWeight = FontWeight.Bold) },
-            text = {
-                Column {
-                    UserManager.DAILY_GOAL_OPTIONS.forEach { option ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(GlassShapes.Item)
-                                .clickable {
-                                    UserManager.setDailyGoal(option)
-                                    dailyGoal = option
-                                    showGoalPicker = false
-                                }
-                                .padding(vertical = 6.dp, horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(selected = option == dailyGoal, onClick = null)
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                "$option 词 / 天",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        }
+        ) {
+            Text(
+                "每日学习目标",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(12.dp))
+            Column {
+                UserManager.DAILY_GOAL_OPTIONS.forEach { option ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(GlassShapes.Item)
+                            .clickable {
+                                UserManager.setDailyGoal(option)
+                                dailyGoal = option
+                                showGoalPicker = false
+                            }
+                            .padding(vertical = 6.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = option == dailyGoal, onClick = null)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "$option 词 / 天",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                     }
                 }
-            },
-            confirmButton = {
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = { showGoalPicker = false }) { Text("关闭") }
-            },
-        )
+            }
+        }
     }
 
     if (showUsernameDialog) {
-        AlertDialog(
-            onDismissRequest = { showUsernameDialog = false },
-            title = { Text("修改用户名", fontWeight = FontWeight.Bold) },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value = newUsername,
-                        onValueChange = {
-                            newUsername = it
-                            usernameError = ""
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("输入新用户名") },
-                        textStyle = MaterialTheme.typography.titleMedium,
-                        shape = GlassShapes.Tag,
-                        colors = TextFieldDefaults.colors(
-                            focusedIndicatorColor = MaterialTheme.colorScheme.primary,
-                            unfocusedIndicatorColor = MaterialTheme.colorScheme.outlineVariant,
-                        ),
-                        singleLine = true,
-                        isError = usernameError.isNotBlank(),
-                        supportingText = if (usernameError.isNotBlank()) {
-                            { Text(usernameError, color = MaterialTheme.colorScheme.error) }
-                        } else null,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (newUsername.trim().isBlank()) {
-                        usernameError = "请输入用户名"
-                        return@TextButton
-                    }
-                    if (newUsername.trim().length < 2) {
-                        usernameError = "用户名至少需要2个字符"
-                        return@TextButton
-                    }
+        val saveUsername = {
+            when {
+                newUsername.trim().isBlank() -> usernameError = "请输入用户名"
+                newUsername.trim().length < 2 -> usernameError = "用户名至少需要2个字符"
+                else -> {
                     UserManager.setUsername(newUsername.trim())
                     currentUsername = newUsername.trim()
                     showUsernameDialog = false
-                }) {
-                    Text("保存")
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showUsernameDialog = false }) {
-                    Text("取消")
-                }
-            },
-        )
+            }
+        }
+        LiquidGlassDialog(
+            backdrop = liquidBackdrop,
+            onDismissRequest = { showUsernameDialog = false },
+        ) {
+            Text(
+                "修改用户名",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = newUsername,
+                onValueChange = {
+                    newUsername = it
+                    usernameError = ""
+                },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("输入新用户名") },
+                textStyle = MaterialTheme.typography.titleMedium,
+                shape = GlassShapes.Tag,
+                colors = TextFieldDefaults.colors(
+                    focusedIndicatorColor = MaterialTheme.colorScheme.primary,
+                    unfocusedIndicatorColor = MaterialTheme.colorScheme.outlineVariant,
+                ),
+                singleLine = true,
+                isError = usernameError.isNotBlank(),
+                supportingText = if (usernameError.isNotBlank()) {
+                    { Text(usernameError, color = MaterialTheme.colorScheme.error) }
+                } else null,
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = { showUsernameDialog = false }) { Text("取消") }
+                Spacer(Modifier.width(8.dp))
+                TextButton(onClick = saveUsername) { Text("保存") }
+            }
+        }
     }
 }
 
@@ -1450,13 +1804,10 @@ private fun CurrentBookPanel(
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
         shape = GlassShapes.Panel,
-        blurRadius = 10.dp,
-        lensHeight = 18.dp,
-        lensAmount = 30.dp,
-        surfaceColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.34f),
+        tier = MochiGlassTier.Thick,
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(24.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
@@ -1499,21 +1850,27 @@ private fun CurrentBookPanel(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(12.dp))
             LiquidButton(
                 onClick = onStartStudy,
                 backdrop = backdrop,
-                height = 60.dp,
+                height = 54.dp,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Icon(
                     Icons.AutoMirrored.Filled.MenuBook,
                     contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(22.dp),
                 )
-                Text("开始学习", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text(
+                    "开始学习",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             if (dueCount > 0) {
                 LiquidButton(
                     onClick = onStartReview,
@@ -1526,9 +1883,10 @@ private fun CurrentBookPanel(
                         "今日待复习 $dueCount 词",
                         fontWeight = FontWeight.Medium,
                         fontSize = 15.sp,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
                     )
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
             }
             LiquidButton(
                 onClick = onBrowseAll,
@@ -1537,9 +1895,14 @@ private fun CurrentBookPanel(
                 surfaceColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("更换词库 / 浏览全部", fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                Text(
+                    "更换词库 / 浏览全部",
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 15.sp,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             // 错题本与收藏夹直接放在主页：之前入口藏在词库列表页，
             // 加上「开始学习」已直达背诵，实际上很难再走到那里
             Row(
@@ -1557,6 +1920,7 @@ private fun CurrentBookPanel(
                         "错题本 $wrongTotal",
                         fontWeight = FontWeight.Medium,
                         fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
                     )
                 }
                 LiquidButton(
@@ -1570,6 +1934,7 @@ private fun CurrentBookPanel(
                         "收藏夹 $favoriteTotal",
                         fontWeight = FontWeight.Medium,
                         fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
                 }
             }
@@ -1606,7 +1971,7 @@ private fun HomeSearchField(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .height(52.dp),
+            .height(44.dp),
         shape = Capsule,
         blurRadius = 8.dp,
         lensHeight = 12.dp,
@@ -1654,14 +2019,14 @@ private fun HomeSearchField(
                     contentDescription = "清空",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
-                        .size(24.dp)
+                        .size(40.dp)
                         // 清空后把焦点还给输入框，用户可以接着输入
                         .clip(CircleShape)
                         .clickable {
                             onValueChange("")
                             focusRequester.requestFocus()
                         }
-                        .padding(2.dp),
+                        .padding(10.dp),
                 )
             }
         }

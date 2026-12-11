@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -27,8 +28,10 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -44,7 +47,6 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.ToggleOff
 import androidx.compose.material.icons.filled.ToggleOn
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
@@ -108,6 +110,7 @@ import com.ssjq.english.data.WordListItem
 import com.ssjq.english.ui.common.FancyToast
 import com.ssjq.english.ui.common.ImportExportDialog
 import com.ssjq.english.ui.common.LiquidGlassCard
+import com.ssjq.english.ui.common.LiquidGlassDialog
 import com.ssjq.english.ui.common.LiquidGlassListItem
 import com.ssjq.english.ui.common.ShimmerBox
 import com.ssjq.english.ui.common.performExport
@@ -219,7 +222,28 @@ fun WordListScreen(
         Scaffold(
             modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
             containerColor = Color.Transparent,
-        snackbarHost = { SnackbarHost(snackbarHost) },
+        snackbarHost = {
+            SnackbarHost(snackbarHost) { data ->
+                LiquidGlassCard(
+                    backdrop = liquidBackdrop,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    shape = GlassShapes.Card,
+                    blurRadius = 6.dp,
+                    lensHeight = 10.dp,
+                    lensAmount = 16.dp,
+                    surfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                    shadow = glassShadow(12.dp, 0.2f),
+                    highlight = Highlight.Default.copy(alpha = 0.6f),
+                ) {
+                    Text(
+                        text = data.visuals.message,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        },
         topBar = {
             LargeTopAppBar(
                 modifier = Modifier.glassTopBar(liquidBackdrop),
@@ -366,7 +390,7 @@ fun WordListScreen(
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(320.dp),
                 modifier = Modifier.padding(padding).fillMaxSize(),
-                contentPadding = PaddingValues(12.dp),
+                contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 104.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -377,7 +401,7 @@ fun WordListScreen(
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(320.dp),
                 modifier = Modifier.padding(padding).fillMaxSize(),
-                contentPadding = PaddingValues(vertical = 8.dp),
+                contentPadding = PaddingValues(top = 8.dp, bottom = 104.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -388,6 +412,28 @@ fun WordListScreen(
                         backdrop = liquidBackdrop,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     )
+                }
+                if (groups.isEmpty()) {
+                    item(key = "empty-words", span = { GridItemSpan(maxLineSpan) }) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 40.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                "这个词库还没有可学习的单词",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "换一本词库，或重新导入词库文件后再试",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            )
+                        }
+                    }
                 }
                 groups.forEach { (title, list) ->
                     item(key = "h-$title", span = { GridItemSpan(maxLineSpan) }) {
@@ -416,32 +462,48 @@ fun WordListScreen(
 
     // 清空进度确认对话框（Scaffold 之外，避免 padding 干扰）
     if (showResetDialog) {
-        AlertDialog(
+        LiquidGlassDialog(
+            backdrop = liquidBackdrop,
             onDismissRequest = { showResetDialog = false },
-            title = { Text("清空背诵进度") },
-            text = { Text("下次开始背诵将从头开始。错题本与收藏夹不会被清空。") },
-            confirmButton = {
+        ) {
+            Text(
+                "清空背诵进度",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "下次开始背诵将从头开始。错题本与收藏夹不会被清空。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(20.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = { showResetDialog = false }) { Text("取消") }
+                Spacer(Modifier.width(8.dp))
                 TextButton(onClick = {
                     com.ssjq.english.data.UserLibrary.resetStudyIndex(dbName)
                     studyIndex = 0
                     showResetDialog = false
                 }) { Text("清空") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showResetDialog = false }) { Text("取消") }
-            },
-        )
+            }
+        }
     }
 
     // 快速测验模式选择对话框
     if (showQuizDialog) {
         QuizModeDialog(
+            backdrop = liquidBackdrop,
             onDismiss = { showQuizDialog = false },
             onSelect = { mode -> onStartQuiz(mode) },
         )
     }
 
     ImportExportDialog(
+        backdrop = liquidBackdrop,
         visible = showImportExportDialog,
         onDismiss = { showImportExportDialog = false },
         onExportRequested = { uri, exportScope, groupName, dbName, contentType ->
@@ -524,6 +586,7 @@ private fun WordRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             if (word.star > 0) {
@@ -567,7 +630,7 @@ private fun GroupHeader(title: String, total: Int, studied: Int) {
     )
     Column(
         modifier = Modifier.fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f))
             .padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
         Row(
@@ -594,7 +657,7 @@ private fun GroupHeader(title: String, total: Int, studied: Int) {
                 .height(8.dp)
                 .clip(RoundedCornerShape(4.dp)),
             color = MaterialTheme.colorScheme.primary,
-            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+            trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
         )
     }
 }
@@ -665,7 +728,7 @@ private fun QuizEntryCard(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    "4 种考察模式，检验真实掌握程度",
+                    "7 种考察模式，检验真实掌握程度",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
                 )
@@ -686,50 +749,62 @@ private fun QuizEntryCard(
  */
 @Composable
 fun QuizModeDialog(
+    backdrop: Backdrop,
     onDismiss: () -> Unit,
     onSelect: (mode: String?) -> Unit,
 ) {
     val options = listOf(
-        Triple("随机模式", "4 种模式加权随机切换", null),
+        Triple("随机模式", "7 种模式加权随机切换", null),
         Triple("英选中", "看英文选中文释义", "EnSelectCn"),
         Triple("中选英", "看中文选英文单词", "CnSelectEn"),
         Triple("听音辨意", "听发音选正确释义", "AudioSelect"),
         Triple("拼写测试", "看中文拼写英文单词", "Spelling"),
+        // 词组题取自词库 phrases 表，没有词组的词条不会出现在词组测验里
+        Triple("词组英选中", "看英文词组选中文释义", "PhraseEnSelectCn"),
+        Triple("词组中选英", "看中文释义选英文词组", "PhraseCnSelectEn"),
     )
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Filled.Quiz, null, modifier = Modifier.size(36.dp)) },
-        title = { Text("选择测验模式") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                options.forEach { (label, desc, mode) ->
-                    androidx.compose.material3.ListItem(
-                        headlineContent = { Text(label, fontWeight = FontWeight.SemiBold) },
-                        supportingContent = { Text(desc) },
-                        leadingContent = {
-                            androidx.compose.material3.Icon(
-                                if (mode == null) Icons.Filled.Shuffle else Icons.Filled.PlayArrow,
-                                null,
-                                tint = if (mode == null) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+    LiquidGlassDialog(backdrop = backdrop, onDismissRequest = onDismiss) {
+        Text(
+            "选择测验模式",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+        )
+        Spacer(Modifier.height(12.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            options.forEach { (label, desc, mode) ->
+                androidx.compose.material3.ListItem(
+                    headlineContent = { Text(label, fontWeight = FontWeight.SemiBold) },
+                    supportingContent = { Text(desc) },
+                    leadingContent = {
+                        androidx.compose.material3.Icon(
+                            if (mode == null) Icons.Filled.Shuffle else Icons.Filled.PlayArrow,
+                            null,
+                            tint = if (mode == null) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            onSelect(mode)
+                            onDismiss()
                         },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                onSelect(mode)
-                                onDismiss()
-                            },
-                        colors = androidx.compose.material3.ListItemDefaults.colors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        ),
-                    )
-                }
+                    colors = androidx.compose.material3.ListItemDefaults.colors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    ),
+                )
             }
-        },
-        confirmButton = {
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(onClick = onDismiss) { Text("取消") }
-        },
-    )
+        }
+    }
 }

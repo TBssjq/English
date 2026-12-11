@@ -1,73 +1,49 @@
 package com.ssjq.english.ui.common
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.MenuBook
-import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.ssjq.english.ui.glass.GlassShapes
 import com.ssjq.english.ui.glass.LocalGlassPalette
+import com.ssjq.english.ui.glass.PrismSpec
 import com.ssjq.english.ui.glass.rememberGlassSurfaceModifier
-import com.ssjq.english.ui.nav.MainTab
-import kotlin.math.roundToInt
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.highlight.HighlightStyle
@@ -172,6 +148,12 @@ fun LiquidGlassCard(
         enableLens = enableLens,
         enableVibrancy = enableVibrancy,
         enableChromaticAberration = enableChromaticAberration,
+        // 只有可点击卡片需要指针棱镜；静态卡片跳过 PrismFocus
+        prism = if (onClick != null) {
+            PrismSpec(rim = true, ring = true, caustic = true)
+        } else {
+            PrismSpec.None
+        },
     )
     Box(
         modifier = modifier
@@ -264,39 +246,9 @@ fun LiquidGlassSearchBar(
         highlight = highlight,
         shadow = glow,
         innerShadow = null,
+        prism = PrismSpec.None,
     )
     Box(modifier = modifier.then(glass), content = content)
-}
-
-/**
- * 液态玻璃圆形徽章
- */
-@Composable
-fun LiquidGlassBadge(
-    backdrop: Backdrop,
-    modifier: Modifier = Modifier,
-    size: Dp = 48.dp,
-    surfaceColor: Color = defaultGlassSurfaceColor(),
-    content: @Composable BoxScope.() -> Unit,
-) {
-    val highlight = glassHighlight()
-    val glow = glassGlow(12.dp)
-    val glass = rememberGlassSurfaceModifier(
-        backdrop = backdrop,
-        shape = GlassShapes.CircleBlock(),
-        blurRadius = 7.dp,
-        lensHeight = 10.dp,
-        lensAmount = 24.dp,
-        surfaceColor = surfaceColor,
-        highlight = highlight,
-        shadow = glow,
-        innerShadow = null,
-    )
-    Box(
-        modifier = modifier.size(size).then(glass),
-        contentAlignment = Alignment.Center,
-        content = content,
-    )
 }
 
 /**
@@ -323,6 +275,7 @@ fun LiquidGlassDialogSurface(
         highlight = highlight,
         shadow = glow,
         innerShadow = glassInnerShadow(14.dp, 0.16f),
+        prism = PrismSpec.None,
     )
     Column(
         modifier = modifier.then(glass).padding(24.dp),
@@ -355,25 +308,30 @@ fun GlassDialogBody(text: String, modifier: Modifier = Modifier) {
  * 悬浮底栏等后绘制的元素会盖在遮罩之上。宿主据此在弹窗可见时隐藏底栏。
  */
 object GlassDialogHost {
-    private var activeToken by mutableStateOf<Any?>(null)
+    /**
+     * 同窗口玻璃弹窗的显示顺序。只渲染栈顶，下面的弹窗保持组合但不绘制，
+     * 关闭栈顶后上一级自动恢复。导入/导出这类「主弹窗里再开子弹窗」的流程
+     * 靠它避免后开的弹窗被先开的占住令牌而永远不显示。
+     */
+    private val stack = mutableStateListOf<Any>()
 
-    val isDialogVisible: Boolean get() = activeToken != null
+    val isDialogVisible: Boolean get() = stack.isNotEmpty()
 
-    /** 同一时刻只允许一个玻璃弹窗显示，后到的弹窗排队等待 */
+    /** 登记一个弹窗；同一时刻只有栈顶渲染 */
     fun request(token: Any): Boolean {
-        if (activeToken == null) activeToken = token
-        return activeToken == token
+        if (token !in stack) stack.add(token)
+        return isActive(token)
     }
 
     fun release(token: Any) {
-        if (activeToken == token) activeToken = null
+        stack.remove(token)
     }
 
-    fun isActive(token: Any): Boolean = activeToken == token
+    fun isActive(token: Any): Boolean = stack.lastOrNull() == token
 
     /** 页面重建时清掉上一轮残留的宿主令牌，避免底栏一直被隐藏 */
     fun reset() {
-        activeToken = null
+        stack.clear()
     }
 }
 
@@ -436,6 +394,7 @@ fun LiquidGlassDialog(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .background(dimColor)
             .pointerInput(Unit) {
                 detectDragGestures(onDrag = { change, _ -> change.consume() })
@@ -503,235 +462,10 @@ fun LiquidGlassBottomBar(
         shadow = glow,
         innerShadow = null,
         enableChromaticAberration = false,
+        prism = PrismSpec.None,
     )
     Box(
         modifier = modifier.fillMaxWidth().then(glass),
         content = content,
     )
-}
-
-/**
- * 液态玻璃 Toast 提示
- */
-@Composable
-fun LiquidGlassToast(
-    backdrop: Backdrop,
-    message: String,
-    modifier: Modifier = Modifier,
-    surfaceColor: Color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-    contentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
-    icon: @Composable (() -> Unit)? = null,
-) {
-    val highlight = glassHighlight()
-    val glow = glassGlow(20.dp)
-    val glass = rememberGlassSurfaceModifier(
-        backdrop = backdrop,
-        shape = GlassShapes.CardBlock(),
-        blurRadius = 8.dp,
-        lensHeight = 12.dp,
-        lensAmount = 22.dp,
-        surfaceColor = surfaceColor,
-        highlight = highlight,
-        shadow = glow,
-        innerShadow = null,
-        enableChromaticAberration = false,
-        enableVibrancy = false,
-    )
-    Row(
-        modifier = modifier
-            .then(glass)
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        icon?.let {
-            it()
-            Spacer(Modifier.width(10.dp))
-        }
-        Text(
-            message,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            color = contentColor,
-        )
-    }
-}
-
-private fun MainTab.icon(): ImageVector = when (this) {
-    MainTab.STUDY -> Icons.AutoMirrored.Filled.MenuBook
-    MainTab.ACHIEVEMENT -> Icons.Filled.EmojiEvents
-    MainTab.ABOUT -> Icons.Filled.Person
-}
-
-private fun MainTab.label(): String = when (this) {
-    MainTab.STUDY -> "学习"
-    MainTab.ACHIEVEMENT -> "成就"
-    MainTab.ABOUT -> "关于作者"
-}
-
-/**
- * 液态玻璃底部导航栏（形态与库官方 LiquidBottomTabs 保持一致）：
- *
- * 1. 整条底栏是一块胶囊玻璃（毛玻璃 + 折射 + 色散）；
- * 2. 选中项由一块**独立滑动**的玻璃指示器表示，切换时带弹性动画，
- *    而不是在每个 item 内部各嵌一层玻璃——这样整条底栏始终只有 2 个 GraphicsLayer，
- *    避免几十个列表项式玻璃组件把主线程压垮。
- */
-@Composable
-fun LiquidGlassBottomNavigation(
-    backdrop: Backdrop,
-    selectedTab: MainTab,
-    onTabSelected: (MainTab) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val tabs = MainTab.entries
-    val selectedIndex = tabs.indexOf(selectedTab).coerceAtLeast(0)
-
-    // 指示器滑动动画
-    val indicatorAnim = remember { Animatable(selectedIndex.toFloat()) }
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(selectedIndex) {
-        indicatorAnim.animateTo(
-            targetValue = selectedIndex.toFloat(),
-            animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
-        )
-    }
-
-    val barHighlight = glassHighlight(0.5f)
-    val barGlow = glassGlow(28.dp)
-    val barSurface = defaultGlassSurfaceColor()
-    // glassHighlight / glassGlow 是 @Composable，需在 Composable 作用域内先求值
-    val indicatorHighlight = glassHighlight(0.9f)
-    val indicatorGlow = glassGlow(16.dp)
-    val accent = MaterialTheme.colorScheme.primary
-    val barGlass = rememberGlassSurfaceModifier(
-        backdrop = backdrop,
-        shape = GlassShapes.PanelBlock(),
-        blurRadius = 12.dp,
-        lensHeight = 16.dp,
-        lensAmount = 28.dp,
-        surfaceColor = barSurface,
-        highlight = barHighlight,
-        shadow = barGlow,
-        innerShadow = null,
-        enableChromaticAberration = false,
-    )
-    val indicatorGlass = rememberGlassSurfaceModifier(
-        backdrop = backdrop,
-        shape = GlassShapes.PillBlock(),
-        blurRadius = 8.dp,
-        lensHeight = 14.dp,
-        lensAmount = 24.dp,
-        surfaceColor = accent.copy(alpha = 0.32f),
-        highlight = indicatorHighlight,
-        shadow = indicatorGlow,
-        innerShadow = null,
-        enableChromaticAberration = false,
-    )
-
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        val density = LocalDensity.current
-        val tabWidthPx = with(density) { (maxWidth / tabs.size).toPx() }
-
-        // 底栏玻璃容器
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .pointerInput(Unit) {
-                    // 在底栏上左右滑动即可切换 tab：指示器实时跟随手指，
-                    // 松手时吸附到最近 tab（点击仍能精确选中）。
-                    detectHorizontalDragGestures(
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            val deltaTabs = dragAmount / tabWidthPx
-                            val maxIndex = (tabs.size - 1).toFloat()
-                            val newVal =
-                                (indicatorAnim.value - deltaTabs).coerceIn(0f, maxIndex)
-                            // Animatable.value 的 setter 是 private，拖动中用 snapTo 跟随手指
-                            scope.launch { indicatorAnim.snapTo(newVal) }
-                        },
-                        onDragEnd = {
-                            val target = indicatorAnim.value
-                                .roundToInt()
-                                .coerceIn(0, tabs.size - 1)
-                            onTabSelected(tabs[target])
-                            // 松手吸附：即使只是轻微拖动（未跨到新 tab），也平滑回弹到目标
-                            scope.launch {
-                                indicatorAnim.animateTo(
-                                    target.toFloat(),
-                                    spring(dampingRatio = 0.72f, stiffness = 420f),
-                                )
-                            }
-                        },
-                    )
-                }
-                .then(barGlass)
-                .height(64.dp)
-                .padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            tabs.forEach { tab ->
-                GlassTabLabel(
-                    tab = tab,
-                    selected = tab == selectedTab,
-                    onClick = { onTabSelected(tab) },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-
-        // 跟随选中项滑动的玻璃指示器
-        Box(
-            modifier = Modifier
-                .offset { IntOffset((indicatorAnim.value * tabWidthPx).roundToInt(), 0) }
-                .width(maxWidth / tabs.size)
-                .height(56.dp)
-                .padding(horizontal = 4.dp)
-                .then(indicatorGlass)
-        )
-    }
-}
-
-/**
- * 底栏文字标签：不含玻璃层，玻璃效果由整条底栏与滑动指示器承担。
- */
-@Composable
-private fun GlassTabLabel(
-    tab: MainTab,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val tint = if (selected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
-
-    Column(
-        modifier = modifier
-            .clip(GlassShapes.Card)
-            .clickable(role = Role.Tab, onClick = onClick)
-            .padding(vertical = 10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(
-            imageVector = tab.icon(),
-            contentDescription = tab.label(),
-            tint = tint,
-            modifier = Modifier.size(24.dp),
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = tab.label(),
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = tint,
-            maxLines = 1,
-        )
-    }
 }

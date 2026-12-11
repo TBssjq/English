@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!-- Android 12 及以上：启动画面背景与 Compose 首帧保持同色，消除冷启动白闪 -->
+    <style name="Theme.English" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F4F8FD</item>
+        <item name="android:windowSplashScreenBackground">#F4F8FD</item>
+    </style>
+</resources>

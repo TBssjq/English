@@ -11,14 +11,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.ssjq.english.ui.glass.GlassShapes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -27,9 +29,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,7 +43,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import com.kyant.backdrop.Backdrop
 import com.ssjq.english.data.ExportContentType
 import com.ssjq.english.data.ExportScope
 import com.ssjq.english.data.ImportConflictStrategy
@@ -57,6 +58,7 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ImportExportDialog(
+    backdrop: Backdrop,
     visible: Boolean,
     onDismiss: () -> Unit,
     /** 选好导出 URI 后交给调用方执行，协程生命周期由调用方持有 */
@@ -109,63 +111,70 @@ fun ImportExportDialog(
     }
 
     if (visible) {
-        Dialog(onDismissRequest = onDismiss) {
-            Scaffold(
-                topBar = {
-                    TopAppBar(
-                        title = { Text("数据管理", fontWeight = FontWeight.SemiBold) },
-                        navigationIcon = {
-                            IconButton(onClick = onDismiss) {
-                                Icon(Icons.Filled.Close, "关闭")
-                            }
-                        },
-                    )
-                },
-            ) { padding ->
-                Column(
-                    modifier = Modifier
-                        .padding(padding)
-                        .padding(horizontal = 16.dp, vertical = 24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Button(
-                        onClick = { showExportScopeDialog = true },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = GlassShapes.Item,
-                    ) {
-                        Text("导出数据", fontWeight = FontWeight.Medium)
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            importLauncher.launch(arrayOf(LibraryFileManager.MIME_TYPE_JSON))
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = GlassShapes.Item,
-                    ) {
-                        Text("导入数据", fontWeight = FontWeight.Medium)
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-
-                    Text(
-                        "文件格式：JSON\n包含：错题本、收藏夹",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    )
+        LiquidGlassDialog(
+            backdrop = backdrop,
+            onDismissRequest = onDismiss,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "数据管理",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Filled.Close, "关闭")
                 }
             }
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = { showExportScopeDialog = true },
+                modifier = Modifier.fillMaxWidth(),
+                shape = GlassShapes.Item,
+            ) {
+                Text("导出数据", fontWeight = FontWeight.Medium)
+            }
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = {
+                    importLauncher.launch(arrayOf(LibraryFileManager.MIME_TYPE_JSON))
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = GlassShapes.Item,
+            ) {
+                Text("导入数据", fontWeight = FontWeight.Medium)
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                "文件格式：JSON\n包含：错题本、收藏夹",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 
     if (showExportScopeDialog) {
-        AlertDialog(
+        LiquidGlassDialog(
+            backdrop = backdrop,
             onDismissRequest = { showExportScopeDialog = false },
-            title = { Text("选择导出范围和内容") },
-            text = {
-                Column(modifier = Modifier.fillMaxWidth()) {
+        ) {
+            Text(
+                "选择导出范围和内容",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(12.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
                     Text("导出范围：", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(4.dp))
                     ExportScope.entries.forEach { scope ->
@@ -319,9 +328,16 @@ fun ImportExportDialog(
 
                         else -> {}
                     }
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = { showExportScopeDialog = false }) {
+                    Text("取消")
                 }
-            },
-            confirmButton = {
+                Spacer(Modifier.width(8.dp))
                 Button(
                     onClick = {
                         val typeSuffix = when (selectedContentType) {
@@ -359,47 +375,59 @@ fun ImportExportDialog(
                 ) {
                     Text("确定")
                 }
-            },
-            dismissButton = {
-                OutlinedButton(onClick = { showExportScopeDialog = false }) {
-                    Text("取消")
-                }
-            },
-        )
+            }
+        }
     }
 
     if (showStrategyDialog) {
-        AlertDialog(
+        LiquidGlassDialog(
+            backdrop = backdrop,
             onDismissRequest = {
                 showStrategyDialog = false
                 pendingUri = null
                 onDismiss()
             },
-            title = { Text("导入策略") },
-            text = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    ImportConflictStrategy.entries.forEach { strategy ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = selectedStrategy == strategy,
-                                onClick = { selectedStrategy = strategy },
-                                colors = RadioButtonDefaults.colors(
-                                    selectedColor = MaterialTheme.colorScheme.primary,
-                                ),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Column {
-                                Text(strategy.displayName, fontWeight = FontWeight.Medium)
-                                Text(strategy.description, style = MaterialTheme.typography.labelSmall)
-                            }
+        ) {
+            Text(
+                "导入策略",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(8.dp))
+            Column(modifier = Modifier.fillMaxWidth()) {
+                ImportConflictStrategy.entries.forEach { strategy ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = selectedStrategy == strategy,
+                            onClick = { selectedStrategy = strategy },
+                            colors = RadioButtonDefaults.colors(
+                                selectedColor = MaterialTheme.colorScheme.primary,
+                            ),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text(strategy.displayName, fontWeight = FontWeight.Medium)
+                            Text(strategy.description, style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
-            },
-            confirmButton = {
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = {
+                    showStrategyDialog = false
+                    pendingUri = null
+                    onDismiss()
+                }) {
+                    Text("取消")
+                }
+                Spacer(Modifier.width(8.dp))
                 Button(
                     onClick = {
                         val uri = pendingUri
@@ -413,17 +441,8 @@ fun ImportExportDialog(
                 ) {
                     Text("确定")
                 }
-            },
-            dismissButton = {
-                OutlinedButton(onClick = {
-                    showStrategyDialog = false
-                    pendingUri = null
-                    onDismiss()
-                }) {
-                    Text("取消")
-                }
-            },
-        )
+            }
+        }
     }
 }
 

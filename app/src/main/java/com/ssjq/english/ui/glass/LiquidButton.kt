@@ -5,13 +5,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.Color
@@ -37,6 +38,7 @@ fun LiquidButton(
     backdrop: Backdrop,
     modifier: Modifier = Modifier,
     isInteractive: Boolean = true,
+    enabled: Boolean = true,
     tint: Color = Color.Unspecified,
     surfaceColor: Color = Color.Unspecified,
     height: Dp = 48.dp,
@@ -49,8 +51,17 @@ fun LiquidButton(
             animationScope = animationScope
         )
     }
-    val glass = remember(backdrop, interactiveHighlight, isInteractive, tint, surfaceColor) {
-        Modifier.drawBackdrop(
+    val palette = LocalGlassPalette.current
+    val prismOn = GlassQuality.prismEnabled
+    val prismPalette = prismColors(palette.isDark)
+    val prismFocus = rememberPrismFocus()
+    val glass = remember(
+        backdrop, interactiveHighlight, isInteractive, tint, surfaceColor,
+        palette, prismOn, prismPalette, prismFocus,
+    ) {
+        Modifier
+            .then(if (prismOn) Modifier.prismFocus(prismFocus) else Modifier)
+            .drawBackdrop(
             backdrop = backdrop,
             shape = GlassShapes.PillBlock,
             effects = {
@@ -99,20 +110,49 @@ fun LiquidButton(
                 if (surfaceColor.isSpecified) {
                     drawRect(surfaceColor)
                 }
+                if (prismOn) {
+                    drawPrismSpecular(palette.isDark)
+                    drawPrismRim(
+                        shape = GlassShapes.PillBlock(),
+                        pointer = prismFocus.pointer,
+                        intensity = prismFocus.intensity,
+                        colors = prismPalette,
+                        isDark = palette.isDark,
+                    )
+                    drawPrismRing(
+                        shape = GlassShapes.PillBlock(),
+                        alpha = prismFocus.intensity,
+                        colors = prismPalette,
+                        isDark = palette.isDark,
+                    )
+                    drawPrismCaustic(
+                        progress = prismFocus.caustic,
+                        colors = prismPalette,
+                        isDark = palette.isDark,
+                    )
+                    drawPrismRipple(
+                        center = prismFocus.pointer,
+                        progress = prismFocus.ripple,
+                        colors = prismPalette,
+                        isDark = palette.isDark,
+                    )
+                }
             },
         )
     }
     Row(
         modifier
+            .alpha(if (enabled) 1f else 0.45f)
             .then(glass)
             .clickable(
+                enabled = enabled,
                 interactionSource = null,
                 indication = if (isInteractive) null else LocalIndication.current,
                 role = Role.Button,
                 onClick = onClick
             )
             .then(
-                if (isInteractive) {
+                if (isInteractive && enabled) {
                     Modifier
                         .then(interactiveHighlight.modifier)
                         .then(interactiveHighlight.gestureModifier)
@@ -120,7 +160,7 @@ fun LiquidButton(
                     Modifier
                 }
             )
-            .height(height)
+            .heightIn(min = height)
             .padding(horizontal = 16f.dp),
         horizontalArrangement = Arrangement.spacedBy(8f.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,

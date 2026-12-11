@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,7 +55,11 @@ import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
 import com.ssjq.english.data.WordDetail
+import com.ssjq.english.ai.embed.EmbeddedAskContext
+import com.ssjq.english.ai.embed.EmbeddedPrompts
+import com.ssjq.english.ui.embed.EmbeddedWrongAnswerTip
 import com.ssjq.english.ui.common.LiquidGlassCard
+import com.ssjq.english.ui.motion.MochiMotionTokens
 
 /**
  * 答题反馈卡片：底部滑入，显示正确/错误/差一点。
@@ -78,6 +84,18 @@ fun AnswerFeedbackCard(
     streak: Int = 0,
     /** 当前词条：答对时也要给出英文词形与中文释义 */
     word: WordDetail? = null,
+    /** 当前题所属词库：嵌入式 AI 提示的缓存键需要它，为空则不显示 AI 提示 */
+    aiDbName: String? = null,
+    /** 当前题的题干与答案上下文：答错辨析与就地提问都用它构造提示词 */
+    aiPromptText: String? = null,
+    /** 就地提问入口：把当前题直接交给 AI，结果就地展示，不跳独立对话页 */
+    onAskAi: ((EmbeddedAskContext) -> Unit)? = null,
+    /** 例句听力题的例句原文：答题后必须能看到刚听到的那句话 */
+    sentence: String? = null,
+    /** 例句的中文释义：词库例句自带，模型生成的例句没有译文 */
+    sentenceCn: String? = null,
+    /** 选项 → 选项含义（词组题）：答题后一次性看全四个选项分别是什么意思 */
+    optionMeanings: Map<String, String> = emptyMap(),
 ) {
     AnimatedContent(
         // 使用完整结果作为 targetState：退出动画期间旧槽位保留旧结果，
@@ -85,19 +103,21 @@ fun AnswerFeedbackCard(
         targetState = result,
         transitionSpec = {
             slideInVertically(initialOffsetY = { it }, animationSpec = tween(250)) +
-                fadeIn(tween(250)) togetherWith
+                fadeIn(MochiMotionTokens.Fade) togetherWith
                 slideOutVertically(targetOffsetY = { it }, animationSpec = tween(200)) +
-                fadeOut(tween(200))
+                fadeOut(MochiMotionTokens.FadeOut)
         },
         label = "feedback",
         modifier = modifier.fillMaxWidth(),
     ) { targetResult ->
         when (targetResult) {
             is AnswerResult.Correct -> CorrectFeedback(
-                onNext, backdrop, streak, word, correctAnswer, exampleSentence, onOpenWord
+                onNext, backdrop, streak, word, correctAnswer, exampleSentence, onOpenWord,
+                sentence, sentenceCn, optionMeanings,
             )
             is AnswerResult.AlmostCorrect -> AlmostCorrectFeedback(
-                targetResult.tip, onNext, backdrop, word, correctAnswer, exampleSentence, onOpenWord
+                targetResult.tip, onNext, backdrop, word, correctAnswer, exampleSentence, onOpenWord,
+                sentence, sentenceCn, optionMeanings,
             )
             is AnswerResult.Wrong -> WrongFeedback(
                 userAnswer = targetResult.userAnswer,
@@ -106,6 +126,13 @@ fun AnswerFeedbackCard(
                 onNext = onNext,
                 onOpenWord = onOpenWord,
                 backdrop = backdrop,
+                aiDbName = aiDbName,
+                aiWordId = word?.wordId,
+                aiPromptText = aiPromptText,
+                onAskAi = onAskAi,
+                sentence = sentence,
+                sentenceCn = sentenceCn,
+                optionMeanings = optionMeanings,
             )
             is AnswerResult.Skipped -> SkippedFeedback(
                 marked = targetResult.markedWrong,
@@ -115,13 +142,16 @@ fun AnswerFeedbackCard(
                 correctAnswer = correctAnswer,
                 exampleSentence = exampleSentence,
                 onOpenWord = onOpenWord,
+                sentence = sentence,
+                sentenceCn = sentenceCn,
+                optionMeanings = optionMeanings,
             )
             is AnswerResult.Idle -> IdleActions(onSkip = onSkip, backdrop = backdrop)
         }
     }
 }
 
-/** 未作答时的操作条：主动标记不会，或直接跳过本题 */
+/** 未作答时的操作条：跳过的题一律记为答错并进入错题本 */
 @Composable
 private fun IdleActions(
     onSkip: (Boolean) -> Unit,
@@ -138,27 +168,23 @@ private fun IdleActions(
         shadow = glassShadow(14.dp, 0.16f),
         highlight = Highlight.Default.copy(alpha = 0.5f),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            OutlinedButton(
-                onClick = { onSkip(false) },
-                modifier = Modifier.weight(1f).height(48.dp),
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Text("跳过", fontWeight = FontWeight.Medium)
-            }
+        Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+            Text(
+                "跳过视为未掌握：会记为答错并加入错题本",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
             Button(
                 onClick = { onSkip(true) },
-                modifier = Modifier.weight(1f).height(48.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp),
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.errorContainer,
                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
                 ),
             ) {
-                Text("我不会", fontWeight = FontWeight.SemiBold)
+                Text("跳过本题", fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -174,6 +200,9 @@ private fun SkippedFeedback(
     correctAnswer: String,
     exampleSentence: String?,
     onOpenWord: (() -> Unit)?,
+    sentence: String?,
+    sentenceCn: String?,
+    optionMeanings: Map<String, String>,
 ) {
     LiquidGlassCard(
         backdrop = backdrop,
@@ -205,7 +234,8 @@ private fun SkippedFeedback(
             Spacer(Modifier.height(12.dp))
             AnswerDetail(
                 word, correctAnswer, exampleSentence,
-                MaterialTheme.colorScheme.onSecondaryContainer
+                MaterialTheme.colorScheme.onSecondaryContainer,
+                sentence, sentenceCn, optionMeanings,
             )
             Spacer(Modifier.height(12.dp))
             OpenWordButton(onOpenWord, MaterialTheme.colorScheme.onSecondaryContainer)
@@ -227,6 +257,9 @@ private fun AnswerDetail(
     correctAnswer: String,
     exampleSentence: String?,
     contentColor: Color,
+    sentence: String? = null,
+    sentenceCn: String? = null,
+    optionMeanings: Map<String, String> = emptyMap(),
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
@@ -254,6 +287,73 @@ private fun AnswerDetail(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+    SentenceBlock(sentence, sentenceCn, contentColor)
+    OptionMeaningList(optionMeanings, correctAnswer, contentColor)
+}
+
+/** 例句听力题答完后补出刚听到的那句话；有译文时一并给出 */
+@Composable
+private fun SentenceBlock(sentence: String?, sentenceCn: String?, contentColor: Color) {
+    if (sentence.isNullOrBlank()) return
+    Spacer(Modifier.height(10.dp))
+    Text(
+        "例句：$sentence",
+        style = MaterialTheme.typography.bodyMedium,
+        fontFamily = FontFamily.Serif,
+        color = contentColor,
+    )
+    if (!sentenceCn.isNullOrBlank()) {
+        Spacer(Modifier.height(2.dp))
+        Text(
+            sentenceCn,
+            style = MaterialTheme.typography.bodySmall,
+            color = contentColor.copy(alpha = 0.78f),
+        )
+    }
+}
+
+/** 词组题答完后逐项列出四个选项的含义，正确项单独标记 */
+@Composable
+private fun OptionMeaningList(
+    optionMeanings: Map<String, String>,
+    correctAnswer: String,
+    contentColor: Color,
+) {
+    if (optionMeanings.isEmpty()) return
+    Spacer(Modifier.height(10.dp))
+    Text(
+        "各选项含义",
+        style = MaterialTheme.typography.labelMedium,
+        color = contentColor.copy(alpha = 0.72f),
+    )
+    Spacer(Modifier.height(4.dp))
+    optionMeanings.forEach { (option, meaning) ->
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Text(
+                text = if (option == correctAnswer) "✓" else "·",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Bold,
+                color = if (option == correctAnswer) contentColor else contentColor.copy(alpha = 0.6f),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = option,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = if (option == correctAnswer) FontWeight.SemiBold else FontWeight.Normal,
+                color = contentColor,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = meaning,
+                style = MaterialTheme.typography.bodySmall,
+                color = contentColor.copy(alpha = 0.78f),
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }
 
@@ -311,6 +411,9 @@ private fun CorrectFeedback(
     correctAnswer: String,
     exampleSentence: String?,
     onOpenWord: (() -> Unit)?,
+    sentence: String?,
+    sentenceCn: String?,
+    optionMeanings: Map<String, String>,
 ) {
     LiquidGlassCard(
         backdrop = backdrop,
@@ -348,7 +451,8 @@ private fun CorrectFeedback(
             Spacer(Modifier.height(12.dp))
             AnswerDetail(
                 word, correctAnswer, exampleSentence,
-                MaterialTheme.colorScheme.onPrimaryContainer
+                MaterialTheme.colorScheme.onPrimaryContainer,
+                sentence, sentenceCn, optionMeanings,
             )
             Spacer(Modifier.height(12.dp))
             OpenWordButton(onOpenWord, MaterialTheme.colorScheme.onPrimaryContainer)
@@ -376,6 +480,9 @@ private fun AlmostCorrectFeedback(
     correctAnswer: String,
     exampleSentence: String?,
     onOpenWord: (() -> Unit)?,
+    sentence: String?,
+    sentenceCn: String?,
+    optionMeanings: Map<String, String>,
 ) {
     LiquidGlassCard(
         backdrop = backdrop,
@@ -413,7 +520,8 @@ private fun AlmostCorrectFeedback(
             Spacer(Modifier.height(12.dp))
             AnswerDetail(
                 word, correctAnswer, exampleSentence,
-                MaterialTheme.colorScheme.onTertiaryContainer
+                MaterialTheme.colorScheme.onTertiaryContainer,
+                sentence, sentenceCn, optionMeanings,
             )
             Spacer(Modifier.height(12.dp))
             OpenWordButton(onOpenWord, MaterialTheme.colorScheme.onTertiaryContainer)
@@ -440,6 +548,13 @@ private fun WrongFeedback(
     onNext: () -> Unit,
     onOpenWord: (() -> Unit)?,
     backdrop: Backdrop,
+    aiDbName: String? = null,
+    aiWordId: String? = null,
+    aiPromptText: String? = null,
+    onAskAi: ((EmbeddedAskContext) -> Unit)? = null,
+    sentence: String? = null,
+    sentenceCn: String? = null,
+    optionMeanings: Map<String, String> = emptyMap(),
 ) {
     LiquidGlassCard(
         backdrop = backdrop,
@@ -505,6 +620,40 @@ private fun WrongFeedback(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onErrorContainer,
                 )
+            }
+            SentenceBlock(sentence, sentenceCn, MaterialTheme.colorScheme.onErrorContainer)
+            OptionMeaningList(optionMeanings, correctAnswer, MaterialTheme.colorScheme.onErrorContainer)
+            // 一句话辨析：异步生成并按题缓存，同一题只推理一次；
+            // 模型不可用或开关关闭时整块不渲染，不影响判题与跳转
+            if (aiDbName != null && aiWordId != null && aiPromptText != null) {
+                Spacer(Modifier.height(12.dp))
+                EmbeddedWrongAnswerTip(
+                    dbName = aiDbName,
+                    wordId = aiWordId,
+                    promptText = aiPromptText,
+                    correctAnswer = correctAnswer,
+                    userAnswer = userAnswer,
+                )
+                if (onAskAi != null) {
+                    TextButton(
+                        onClick = {
+                            onAskAi(
+                                EmbeddedPrompts.quizAskContext(
+                                    promptText = aiPromptText,
+                                    correctAnswer = correctAnswer,
+                                    userAnswer = userAnswer,
+                                ),
+                            )
+                        },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                    ) {
+                        Text(
+                            "就这题问 AI",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
             }
             Spacer(Modifier.height(16.dp))
             Row(

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!-- Android 12 及以上深色启动画面：与晶体背景底部色接近，避免白闪 -->
+    <style name="Theme.English" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0B0D13</item>
+        <item name="android:windowSplashScreenBackground">#0B0D13</item>
+    </style>
+</resources>

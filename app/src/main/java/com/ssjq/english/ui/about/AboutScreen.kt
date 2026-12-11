@@ -69,8 +69,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.TextUnit
-import androidx.compose.ui.unit.TextUnitType
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -288,11 +286,11 @@ fun AboutScreen(
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                "这是我最近实现的一个英语学习的应用，\n我也正在尝试添加一些功能，\n如果你有任何的建议，随时联系我。\n当然，如果你想和我一块 vibe coding，欢迎一起来！",
+                                "这是我最近实现的一个英语学习的应用，我也正在尝试添加一些功能。" +
+                                    "如果你有任何的建议，随时联系我。当然，如果你想和我一块 vibe coding，欢迎一起来！",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
                                 textAlign = TextAlign.Center,
-                                lineHeight = TextUnit(1.6f, TextUnitType.Em),
                             )
                         }
                     }

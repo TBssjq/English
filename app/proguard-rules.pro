@@ -50,3 +50,16 @@
 # 协程已自带 consumer rules，通常无需手动添加
 # 如遇反射相关问题可取消注释
 #-keepclassmembers class kotlinx.coroutines.** { volatile <fields>; }
+
+# ========== JNI 桥接（libqwenengine.so）==========
+# JNI_OnLoad 中用 FindClass("com/ssjq/english/ai/NativeLlamaBridge") 找类并 RegisterNatives，
+# 类名一旦被 R8 重命名，FindClass 返回 null，JNI_OnLoad 直接返回 JNI_ERR，
+# System.loadLibrary 随即抛 UnsatisfiedLinkError，release 包就报
+# 「本地推理库未能加载: JNI_ERR returned from JNI_OnLoad」。
+-keep class com.ssjq.english.ai.NativeLlamaBridge { *; }
+# 原生侧用 GetMethodID(..., "onBytes", "([B)V") 回调增量文本，方法名与签名必须原样保留
+-keep class com.ssjq.english.ai.NativeTokenSink { *; }
+# 兜底：带 native 方法的类不做改名，避免以后新增 JNI 入口再踩同样的坑
+-keepclasseswithmembernames class * {
+    native <methods>;
+}

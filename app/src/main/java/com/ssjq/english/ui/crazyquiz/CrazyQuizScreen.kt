@@ -39,7 +39,6 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -50,6 +49,7 @@ import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
@@ -94,8 +94,11 @@ import com.ssjq.english.data.WordEntry
 import com.ssjq.english.ui.common.LiquidGlassCard
 import com.ssjq.english.ui.common.LiquidGlassDialog
 import com.ssjq.english.ui.common.LiquidGlassListItem
+import com.ssjq.english.ui.embed.EmbeddedQuizPlanTip
 import com.ssjq.english.ui.nav.CrazyQuizSource
+import com.ssjq.english.quiz.QuizEngine
 import com.ssjq.english.quiz.QuizMode
+import com.ssjq.english.quiz.QuizProgress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -128,6 +131,24 @@ private fun savedQuizSourceIds(sourceKey: String, count: Int): List<String> {
         .map(WordSource::canonicalSourceId)
 }
 
+/**
+ * 同一题源当前断点记录的题量；没有断点返回 0。
+ *
+ * 题量弹窗的默认值要跟断点一致，否则用户直接点「开始刷题 · 20 题」就会
+ * 用另一个题量开一轮全新题目，把原断点悄无声息地作废。
+ */
+private fun savedQuizCount(sourceKey: String): Int {
+    val raw = UserManager.getQuizProgress() ?: return 0
+    val obj = try {
+        org.json.JSONObject(raw)
+    } catch (e: Exception) {
+        return 0
+    }
+    if (obj.optString("dbName") != "crazy_quiz") return 0
+    if (obj.optString("sourceKey") != sourceKey) return 0
+    return obj.optInt("requestedCount", 0).coerceAtLeast(0)
+}
+
 @Composable
 fun CrazyQuizScreen(
     onBack: () -> Unit,
@@ -148,6 +169,9 @@ fun CrazyQuizScreen(
     var allDbs by remember { mutableStateOf<List<String>>(emptyList()) }
     var wrongCount by remember { mutableStateOf(0) }
     var favoriteCount by remember { mutableStateOf(0) }
+    // 所选词库的可用词数：弹窗按钮要按实际可出的题量显示，词库量大时统计有开销，
+    // 只在词库题源被选中且弹窗打开时异步取一次
+    var libraryWordCount by remember { mutableStateOf(0) }
 
     LaunchedEffect(Unit) {
         allDbs = withContext(Dispatchers.IO) { DatabaseManager.listAssetDatabases(context) }
@@ -175,7 +199,24 @@ fun CrazyQuizScreen(
     var quizCount by remember { mutableStateOf(20) }
     // 疯狂刷题题型可多选：默认全选，允许用户只练某几种题型
     var selectedModes by remember { mutableStateOf(QuizMode.all.toSet()) }
+    // 例句听力题是否显示例句文本：测验设置与答题页共用同一个持久化键，
+    // 设置页改完立刻生效，答题页右上角按钮仍可临时切换
+    var sentenceVisible by remember { mutableStateOf(UserLibrary.sentenceVisibleEnabled()) }
     var savedCounts by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    // 当前题源的可用条目数；0 表示未知（如词库词数尚未统计完），此时不做截断
+    val availableForQuiz = when (selectedSource) {
+        CrazyQuizSource.WRONG -> wrongCount
+        CrazyQuizSource.FAVORITE -> favoriteCount
+        CrazyQuizSource.LIBRARY -> libraryWordCount
+        null -> 0
+    }
+    // 底部按钮按 QuizEngine 的截断口径显示实际可出的题数，
+    // 不在界面层另写一份 min(题量, 可用词数) 判定，避免与真实出题数分叉
+    val effectiveQuizCount = if (availableForQuiz > 0) {
+        QuizEngine.effectiveQuestionCount(availableForQuiz, quizCount)
+    } else {
+        quizCount
+    }
     // 全应用共享的背景采样层与玻璃配色
     val liquidBackdrop = LocalAppBackdrop.current
     val glassSurface = LocalGlassPalette.current.surfaceTint
@@ -183,12 +224,32 @@ fun CrazyQuizScreen(
     LaunchedEffect(showCountDialog, selectedSource, selectedDb) {
         if (!showCountDialog) return@LaunchedEffect
         val source = selectedSource ?: return@LaunchedEffect
-        val key = crazyQuizSourceKey(source, selectedDb)
-        savedCounts = withContext(Dispatchers.IO) {
-            listOf(10, 20, 30, 50, 100)
-                .filter { savedQuizSourceIds(key, it).isNotEmpty() }
-                .toSet()
+        // 词库题源：拿到可用词数后按钮才能显示成实际可出的题数
+        libraryWordCount = if (source != CrazyQuizSource.LIBRARY || selectedDb == null) {
+            0
+        } else {
+            val raw = selectedDb!!
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val dbName = if (raw.endsWith(".db")) raw else "$raw.db"
+                    val db = DatabaseManager.openDatabase(context, dbName)
+                    try {
+                        DatabaseManager.getWordList(db).size
+                    } finally {
+                        DatabaseManager.release(db)
+                    }
+                }.getOrDefault(0)
+            }
         }
+        val key = crazyQuizSourceKey(source, selectedDb)
+        val options = listOf(10, 20, 30, 50, 100)
+        savedCounts = withContext(Dispatchers.IO) {
+            options.filter { savedQuizSourceIds(key, it).isNotEmpty() }.toSet()
+        }
+        // 默认题量跟断点对齐：断点在 10 题时弹窗默认就是 10 题，
+        // 避免用户直接点「开始刷题 · 20 题」用新题量开新轮、把断点作废
+        val saved = withContext(Dispatchers.IO) { savedQuizCount(key) }
+        quizCount = QuizProgress.defaultQuestionCount(options, quizCount, saved)
     }
 
     LaunchedEffect(startQuizTrigger) {
@@ -305,6 +366,7 @@ fun CrazyQuizScreen(
         if (selectedSource == CrazyQuizSource.LIBRARY && selectedDb == null) {
             SelectDbScreen(
                 dbs = allDbs,
+                backdrop = liquidBackdrop,
                 onSelect = { db ->
                     selectedDb = db
                     showCountDialog = true
@@ -570,14 +632,6 @@ fun CrazyQuizScreen(
 
     if (showCountDialog) {
         val countOptions = listOf(10, 20, 30, 50, 100)
-        val palette = LocalGlassPalette.current
-        // 面板用高不透明度底色：否则下层的「错题本 / 收藏夹 / 词库题目」卡片会透过玻璃，
-        // 和弹窗里的题型、题量看成一整块内容（竖屏下尤其像同一个列表）
-        val panelSurface = if (palette.isDark) {
-            Color(0xFF17191D).copy(alpha = 0.97f)
-        } else {
-            Color(0xFFF6F7F9).copy(alpha = 0.97f)
-        }
         // 竖屏高度有限：面板最多占屏幕 78%，内部题型区可滚动，按钮固定贴在面板底部
         val maxPanelHeight = (LocalConfiguration.current.screenHeightDp * 0.78f).dp
         // 弹窗内显式声明本轮题源，和下层题源卡片区分开
@@ -592,12 +646,12 @@ fun CrazyQuizScreen(
         LiquidGlassDialog(
             backdrop = liquidBackdrop,
             onDismissRequest = { showCountDialog = false },
-            surfaceColor = panelSurface,
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = maxPanelHeight),
+                    .heightIn(max = maxPanelHeight)
+                    .verticalScroll(rememberScrollState()),
             ) {
                 // ① 标题 + 题源（只读摘要，不可在弹窗内改动）
                 Text("刷题设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -635,13 +689,21 @@ fun CrazyQuizScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                 Spacer(Modifier.height(12.dp))
 
-                // ② 中部可滚动区：题型 → 题量，两块各自带标题与说明
+                // ② 中部可滚动区：出题建议 → 题型 → 题量，各块自带标题与说明
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
+                    // AI 出题建议：按题源与错题量推荐今天重点练的题型，点一下可套用
+                    EmbeddedQuizPlanTip(
+                        bookName = selectedDb?.let { LibraryCatalog.displayName(it) } ?: lastStudyDb.orEmpty(),
+                        sourceLabel = sourceSummary,
+                        availableCount = availableForQuiz,
+                        wrongCount = wrongCount,
+                        currentModes = selectedModes,
+                        onApplyModes = { selectedModes = it },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "题型",
@@ -705,6 +767,41 @@ fun CrazyQuizScreen(
                                 }
                             }
                         }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    Spacer(Modifier.height(12.dp))
+                    // 例句显示：任务书要求在测验设置里就能开关，不必等到答题页再找右上角按钮。
+                    // 读写的是答题页同一个持久化键 quiz_sentence_visible，关掉时只朗读不显示文本。
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "显示例句",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                if (sentenceVisible) {
+                                    "例句听力题显示英文例句文本"
+                                } else {
+                                    "只朗读例句、不显示文本（推荐先听后看）"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Switch(
+                            checked = sentenceVisible,
+                            onCheckedChange = { enabled ->
+                                sentenceVisible = enabled
+                                UserLibrary.setSentenceVisible(enabled)
+                            },
+                        )
                     }
                     Spacer(Modifier.height(16.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
@@ -780,7 +877,7 @@ fun CrazyQuizScreen(
                     Spacer(Modifier.height(6.dp))
                 }
 
-                // ③ 固定底部操作区：始终可见，不随中部内容滚动
+                // ③ 操作区：随整个设置面板一起滚动，200% 字体下也不会挤掉题型列表
                 Spacer(Modifier.height(12.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                 Spacer(Modifier.height(12.dp))
@@ -801,7 +898,7 @@ fun CrazyQuizScreen(
                         shape = GlassShapes.PanelBlock(),
                     ) {
                         Text(
-                            "开始刷题 · $quizCount 题",
+                            "开始刷题 · $effectiveQuizCount 题",
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
@@ -815,26 +912,54 @@ fun CrazyQuizScreen(
 @Composable
 private fun SelectDbScreen(
     dbs: List<String>,
+    backdrop: Backdrop,
     onSelect: (String) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(16.dp)) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
-                }
-                Text("选择词库", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onBack)
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "返回来源选择",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        if (dbs.isEmpty()) {
+            item {
+                Text(
+                    "暂无可用的本地词库",
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
         items(dbs) { dbName ->
-            Card(
+            LiquidGlassCard(
+                backdrop = backdrop,
                 onClick = { onSelect(dbName) },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 shape = GlassShapes.Item,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                blurRadius = 8.dp,
+                lensHeight = 10.dp,
+                lensAmount = 18.dp,
+                surfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.42f),
             ) {
                 Row(
                     modifier = Modifier.padding(16.dp),
@@ -864,29 +989,5 @@ private fun loadEntryDetail(context: android.content.Context, entry: WordEntry):
             ?.copy(dbName = dbFileName.removeSuffix(".db"))
     } finally {
         DatabaseManager.release(db)
-    }
-}
-
-fun getScoreGrade(correctCount: Int, totalCount: Int): String {
-    if (totalCount == 0) return "F"
-    val percent = correctCount.toFloat() / totalCount
-    return when {
-        percent >= 0.95 -> "S"
-        percent >= 0.90 -> "A"
-        percent >= 0.80 -> "B"
-        percent >= 0.70 -> "C"
-        percent >= 0.60 -> "D"
-        else -> "F"
-    }
-}
-
-fun getScoreColor(grade: String): Color {
-    return when (grade) {
-        "S" -> Color(0xFFD4AF37)
-        "A" -> Color(0xFF4CAF50)
-        "B" -> Color(0xFF2196F3)
-        "C" -> Color(0xFFFF9800)
-        "D" -> Color(0xFFF44336)
-        else -> Color(0xFF9E9E9E)
     }
 }

@@ -15,9 +15,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -27,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.highlight.Highlight
@@ -48,18 +50,22 @@ fun FancyToast(
 ) {
     val containerColor = MaterialTheme.colorScheme.inverseSurface
     val contentColor = MaterialTheme.colorScheme.inverseOnSurface
+    val failed = message.contains("失败") || message.contains("错误")
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn() + slideInVertically { it },
         exit = fadeOut() + slideOutVertically { it },
     ) {
         Box(
-            modifier = Modifier.padding(bottom = 80.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 80.dp),
             contentAlignment = Alignment.BottomCenter,
         ) {
             if (backdrop != null) {
                 LiquidGlassCard(
                     backdrop = backdrop,
+                    modifier = Modifier.widthIn(max = 420.dp),
                     shape = GlassShapes.Card,
                     blurRadius = 6.dp,
                     lensHeight = 8.dp,
@@ -72,20 +78,23 @@ fun FancyToast(
                     // LiquidGlassCard 的内容作用域是 Box，直接放 Icon+Spacer+Text 会重叠，
                     // 必须用 Row 承载（与下方纯色分支保持一致）
                     Row(
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ToastContent(message, contentColor)
+                        ToastContent(message, contentColor, failed)
                     }
                 }
             } else {
                 Row(
                     modifier = Modifier
+                        .widthIn(max = 420.dp)
                         .background(containerColor, GlassShapes.Card)
                         .padding(horizontal = 20.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ToastContent(message, contentColor)
+                    ToastContent(message, contentColor, failed)
                 }
             }
         }
@@ -93,24 +102,32 @@ fun FancyToast(
 
     LaunchedEffect(visible) {
         if (visible) {
-            delay(2500)
+            // 失败信息通常更长，多留一点阅读时间
+            delay(if (failed) 4000 else 2500)
             onDismiss()
         }
     }
 }
 
 @Composable
-private fun ToastContent(message: String, contentColor: Color) {
+private fun androidx.compose.foundation.layout.RowScope.ToastContent(
+    message: String,
+    contentColor: Color,
+    failed: Boolean,
+) {
     Icon(
-        Icons.Filled.CheckCircle,
+        if (failed) Icons.Filled.ErrorOutline else Icons.Filled.CheckCircle,
         contentDescription = null,
-        tint = contentColor,
+        tint = if (failed) MaterialTheme.colorScheme.error else contentColor,
     )
     Spacer(Modifier.width(10.dp))
     Text(
         message,
+        modifier = Modifier.weight(1f),
         style = MaterialTheme.typography.bodyMedium,
         fontWeight = FontWeight.Medium,
         color = contentColor,
+        maxLines = 4,
+        overflow = TextOverflow.Ellipsis,
     )
 }

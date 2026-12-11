@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Spa
@@ -270,8 +271,12 @@ private fun TodayHeroCard(stats: CheckInStats, backdrop: Backdrop) {
                     if (today != null) {
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "今日：${today.wordsLearned} 词 · ${today.studyMinutes} 分钟" +
-                                if (today.quizTotal > 0) " · 测验 ${today.quizCorrect}/${today.quizTotal}" else "",
+                            text = buildString {
+                                append("今日：${today.wordsLearned} 词 · ${today.studyMinutes} 分钟")
+                                if (today.quizTotal > 0) {
+                                    append(" · 刷题 ${today.quizTotal} 题（答对 ${today.quizCorrect}）")
+                                }
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = if (checkedIn)
                                 MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
@@ -331,31 +336,54 @@ private fun FlameIcon(streak: Int, active: Boolean, modifier: Modifier = Modifie
 
 @Composable
 private fun QuickStatsRow(stats: CheckInStats, backdrop: Backdrop) {
-    Row(
+    // 单词学习与刷题答题并列成两项独立指标：2x2 四卡，窄屏也不会因挤成一行而截断数值
+    Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        StatMiniCard(
-            modifier = Modifier.weight(1f),
-            icon = Icons.Filled.CalendarMonth,
-            value = "${stats.totalDays}",
-            label = "累计天数",
-            backdrop = backdrop,
-        )
-        StatMiniCard(
-            modifier = Modifier.weight(1f),
-            icon = Icons.AutoMirrored.Filled.MenuBook,
-            value = "${stats.totalWordsLearned}",
-            label = "学习单词",
-            backdrop = backdrop,
-        )
-        StatMiniCard(
-            modifier = Modifier.weight(1f),
-            icon = Icons.Filled.Timer,
-            value = "${stats.totalMinutes}",
-            label = "累计分钟",
-            backdrop = backdrop,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            StatMiniCard(
+                modifier = Modifier.weight(1f),
+                icon = Icons.Filled.CalendarMonth,
+                value = "${stats.totalDays}",
+                label = "累计天数",
+                backdrop = backdrop,
+            )
+            StatMiniCard(
+                modifier = Modifier.weight(1f),
+                icon = Icons.AutoMirrored.Filled.MenuBook,
+                value = "${stats.totalWordsLearned}",
+                label = "学习单词",
+                backdrop = backdrop,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            StatMiniCard(
+                modifier = Modifier.weight(1f),
+                icon = Icons.Filled.Quiz,
+                value = "${stats.totalQuizTotal}",
+                // 主数值是答题总数，副标题补充「刷题轮数 · 答对数」，两条信息都不丢
+                label = if (stats.totalQuizTotal > 0) {
+                    "${stats.totalQuizSessions} 轮 · 答对 ${stats.totalQuizCorrect}"
+                } else {
+                    "刷题答题"
+                },
+                backdrop = backdrop,
+            )
+            StatMiniCard(
+                modifier = Modifier.weight(1f),
+                icon = Icons.Filled.Timer,
+                value = "${stats.totalMinutes}",
+                label = "累计分钟",
+                backdrop = backdrop,
+            )
+        }
     }
 }
 
@@ -410,13 +438,17 @@ private fun StatMiniCard(
 private fun ContributionHeatmap(records: List<CheckInRecord?>, backdrop: Backdrop) {
     // records 已按日期升序排列，长度 84（12 周）。热力图按列（周）排布，每列 7 天。
     val weeks = records.chunked(7)
-    // 热力图不使用液态玻璃，使用普通 Surface 以保证清晰可读
-    Surface(
+    // 热力图外层同样使用液态玻璃，格子本身保持高对比底色保证可读
+    LiquidGlassCard(
+        backdrop = backdrop,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         shape = GlassShapes.Card,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-        tonalElevation = 2.dp,
-        shadowElevation = 6.dp,
+        blurRadius = 6.dp,
+        lensHeight = 10.dp,
+        lensAmount = 18.dp,
+        surfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+        shadow = glassShadow(14.dp, 0.15f),
+        highlight = Highlight.Default.copy(alpha = 0.6f),
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -501,10 +533,11 @@ private fun HeatmapCell(record: CheckInRecord?) {
     )
 }
 
-/** 根据学习强度分级 0-4 */
+/** 根据学习强度分级 0-4：单词 + 刷题答题数 + 时长 */
 private fun heatLevel(record: CheckInRecord?): Int {
     if (record == null) return 0
-    val score = record.wordsLearned + record.studyMinutes / 2
+    // 刷题答题数同样计入强度，避免「只刷题没翻卡」的日子在热力图上显示为空白
+    val score = record.wordsLearned + record.quizTotal + record.studyMinutes / 2
     return when {
         score == 0 -> 0
         score < 10 -> 1
@@ -626,6 +659,18 @@ private fun buildAchievements(stats: CheckInStats): List<Achievement> {
             R.drawable.zengarden_wateringcan1_gold, "勤学不倦", "累计学习 500 分钟",
             stats.totalMinutes >= 500, Color(0xFF00838F),
         ),
+        Achievement(
+            R.drawable.stinky_turn1, "小试牛刀", "累计刷题 50 题",
+            stats.totalQuizTotal >= 50, Color(0xFF6D4C41),
+        ),
+        Achievement(
+            R.drawable.treefood, "百题斩", "累计刷题 100 题",
+            stats.totalQuizTotal >= 100, Color(0xFF00897B),
+        ),
+        Achievement(
+            R.drawable.zengarden_wateringcan1_gold, "千题之王", "累计刷题 1000 题",
+            stats.totalQuizTotal >= 1000, Color(0xFF4527A0),
+        ),
     )
 }
 
@@ -715,7 +760,9 @@ private fun RecentRecordItem(record: CheckInRecord, backdrop: Backdrop) {
                         append("${record.wordsLearned} 词")
                         if (record.wordsMastered > 0) append(" · 认识 ${record.wordsMastered}")
                         if (record.studyMinutes > 0) append(" · ${record.studyMinutes} 分钟")
-                        if (record.quizTotal > 0) append(" · 测验 ${record.quizCorrect}/${record.quizTotal}")
+                        if (record.quizTotal > 0) {
+                            append(" · 刷题 ${record.quizTotal} 题 · 答对 ${record.quizCorrect}")
+                        }
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!-- 深色系统下从冷启动到首帧 Compose 之间使用与晶体背景一致的深色，避免白屏闪烁 -->
+    <style name="Theme.English" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0B0D13</item>
+    </style>
+</resources>

@@ -29,15 +29,16 @@ fun Modifier.glassTopBar(backdrop: Backdrop): Modifier {
     val shadow = Shadow(radius = 20.dp, color = glowColor)
     return this.then(
         rememberGlassSurfaceModifier(
-        backdrop = backdrop,
-        shape = GlassShapes.TopBarBlock(),
-        blurRadius = 18.dp,
-        lensHeight = 16.dp,
-        lensAmount = 36.dp,
-        surfaceColor = surface,
-        highlight = highlight,
-        shadow = shadow,
-        innerShadow = null,
+            backdrop = backdrop,
+            shape = GlassShapes.TopBarBlock(),
+            blurRadius = 18.dp,
+            lensHeight = 16.dp,
+            lensAmount = 36.dp,
+            surfaceColor = surface,
+            highlight = highlight,
+            shadow = shadow,
+            innerShadow = null,
+            prism = PrismSpec.None,
         )
     )
 }

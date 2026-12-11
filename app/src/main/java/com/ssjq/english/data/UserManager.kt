@@ -13,6 +13,12 @@ object UserManager {
     private const val KEY_USERNAME = "username"
     private const val KEY_FIRST_LAUNCH = "first_launch"
     private const val KEY_DARK_THEME = "dark_theme"
+
+    /** 深色模式三态持久化键：system / light / dark 字符串，取代旧的布尔键 */
+    private const val KEY_DARK_THEME_MODE = "dark_theme_mode"
+    private const val DARK_MODE_SYSTEM = "system"
+    private const val DARK_MODE_LIGHT = "light"
+    private const val DARK_MODE_DARK = "dark"
     private const val KEY_GLASS_EFFECT = "glass_effect"
     private const val KEY_LAST_STUDY_DB = "last_study_db"
     private const val KEY_CURRENT_BOOK = "current_book"
@@ -85,21 +91,42 @@ object UserManager {
     }
 
     /**
-     * 暗色主题偏好：
-     * - null / 未设置：跟随系统 + 日出日落自动切换
+     * 暗色主题偏好（三态持久化）：
+     * - null：跟随系统实时值
      * - true：强制暗色
      * - false：强制亮色
+     *
+     * 旧实现用「布尔键是否存在」表达三态，键名与值都是布尔，设备上就只剩一个
+     * dark_theme=true/false 的开关：既无法把「跟随系统」与「浅色」区分开，
+     * 整行点击也只会在深浅之间来回跳，永远回不到跟随系统。
+     * 现在显式存 system / light / dark 字符串，旧布尔键仍兼容读取（升级用户不丢偏好）。
      */
     fun darkThemeMode(): Boolean? {
+        val mode = prefs.getString(KEY_DARK_THEME_MODE, null)
+        if (mode != null) {
+            return when (mode) {
+                DARK_MODE_DARK -> true
+                DARK_MODE_LIGHT -> false
+                else -> null
+            }
+        }
+        // 兼容旧版本：布尔键存在即视为用户显式选择过
         if (!prefs.contains(KEY_DARK_THEME)) return null
         return prefs.getBoolean(KEY_DARK_THEME, false)
     }
 
     fun setDarkThemeMode(enabled: Boolean?) {
-        if (enabled == null) {
-            prefs.edit { remove(KEY_DARK_THEME) }
-        } else {
-            prefs.edit { putBoolean(KEY_DARK_THEME, enabled) }
+        prefs.edit {
+            putString(
+                KEY_DARK_THEME_MODE,
+                when (enabled) {
+                    true -> DARK_MODE_DARK
+                    false -> DARK_MODE_LIGHT
+                    null -> DARK_MODE_SYSTEM
+                },
+            )
+            // 迁移完成后清掉旧布尔键，避免两套状态长期并存互相覆盖
+            remove(KEY_DARK_THEME)
         }
         _darkThemeFlow.value = enabled
     }
@@ -233,3 +260,27 @@ data class QuizRecordSummary(
     val total: Int,
     val correct: Int,
 )
+
+/**
+ * 深色模式三态的纯逻辑：跟随系统 → 深色 → 浅色 → 跟随系统。
+ *
+ * 旧实现整行点击写的是 `setDarkThemeMode(mode != true)`，值域只有 true/false，
+ * 循环退化成 跟随系统 → 深色 → 浅色 → 深色 ……，一旦离开「跟随系统」就再也回不去。
+ * 抽成纯函数既保证三态闭环，也能在 JVM 单测里直接验证。
+ */
+object ThemePreference {
+
+    /** 三态循环的下一态 */
+    fun next(current: Boolean?): Boolean? = when (current) {
+        null -> true
+        true -> false
+        false -> null
+    }
+
+    /** 设置页展示用的文案 */
+    fun label(current: Boolean?): String = when (current) {
+        true -> "深色"
+        false -> "浅色"
+        null -> "跟随系统"
+    }
+}

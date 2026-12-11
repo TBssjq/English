@@ -2,6 +2,9 @@
 
 package com.ssjq.english.ui.worddetail
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.widget.Toast
 import com.ssjq.english.ui.common.glassInnerShadow
 import com.ssjq.english.ui.common.glassShadow
@@ -69,24 +72,28 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -107,11 +114,26 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.ssjq.english.R
+import com.ssjq.english.ai.embed.EmbeddedAskContext
+import com.ssjq.english.ai.embed.EmbeddedPrompts
+import com.ssjq.english.ui.embed.EmbeddedAskDialog
+import com.ssjq.english.ui.embed.EmbeddedPhraseTipSection
+import com.ssjq.english.ui.embed.EmbeddedWordTipSection
+import com.ssjq.english.ui.embed.PreloadFeatureContent
+import com.ssjq.english.ui.embed.StudyFeatureMatchBar
+import com.ssjq.english.ui.embed.rememberCoreAiAvailability
+import com.ssjq.english.ui.embed.rememberEmbeddedTipsEnabled
+import com.ssjq.english.data.AnswerSource
+import com.ssjq.english.data.AnswerTimer
 import com.ssjq.english.data.CheckInManager
+import com.ssjq.english.data.StudyDuration
+import com.ssjq.english.data.StudyPaceMatcher
+import com.ssjq.english.data.StudySecondsReporter
 import com.ssjq.english.data.DatabaseManager
 import com.ssjq.english.data.UserLibrary
 import com.ssjq.english.data.WordDetail
 import com.ssjq.english.data.WordEntry
+import com.ssjq.english.data.WrongBookPolicy
 import com.ssjq.english.ui.common.LiquidGlassBottomBar
 import com.ssjq.english.ui.common.LiquidGlassCard
 import com.ssjq.english.ui.common.LiquidGlassDialog
@@ -121,10 +143,15 @@ import com.ssjq.english.ui.common.LiquidGlassListItem
 import com.ssjq.english.ui.glass.glassTopBar
 import com.ssjq.english.ui.glass.glassTopBarColors
 import com.ssjq.english.ui.common.ShimmerBox
+import com.ssjq.english.ui.common.rememberShimmerAlpha
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.ssjq.english.ui.glass.GlassShapes
+import com.ssjq.english.ui.glass.LiquidButton
+import com.ssjq.english.ui.glass.LiquidCard
 import com.ssjq.english.ui.glass.LocalAppBackdrop
+import com.ssjq.english.ui.glass.MochiGlassTier
+import com.ssjq.english.ui.motion.MochiMotionTokens
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
@@ -132,7 +159,10 @@ import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
 import com.ssjq.english.service.PronunciationPlayer
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -149,6 +179,26 @@ private const val MAX_UNCACHED_SCAN = 2
 
 /** 查词跳转的返回层级上限，避免长会话里无限累积 */
 private const val MAX_WORD_HISTORY = 20
+
+/**
+ * 学习时长增量落盘周期（毫秒）。
+ *
+ * 旧值是 20 秒：进程被强杀/崩溃时，最多 20 秒的前台学习时长会整段丢失，
+ * 实测「进去看两眼就退出」的短会话几乎全部丢失。收紧到 5 秒后，最坏丢失窗口
+ * 降到 5 秒；再叠加 ON_PAUSE / ON_STOP 的立即结算，正常切后台退出基本不丢。
+ * 没有继续压到 1 秒是因为每次落盘都要全量反序列化 + 整串写回打卡 JSON，
+ * 1 秒一次的写放大收益有限、反而增加电量与 IO 开销。
+ */
+private const val STUDY_FLUSH_INTERVAL_MS = 5_000L
+
+/**
+ * 词卡「收藏 / 错题 / 认识」写入用的进程级作用域，
+ *
+ * 这些写入挂在 `rememberCoroutineScope` 上时，用户点完立刻返回会让页面作用域被取消，
+ * 写入直接丢失（收藏点了没生效、错题没进错题本）。改用进程级 SupervisorJob，
+ * 页面销毁后已发起的写入仍会完成。
+ */
+private val wordCardWriteScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
 /** 查词结果行：单词、释义与所属词库；当前词库用主色标签区分 */
 @Composable
@@ -223,7 +273,6 @@ fun WordDetailScreen(
     trackProgress: Boolean = false,
 ) {
     val context = LocalContext.current
-    val reviewScope = rememberCoroutineScope()
     var detail by remember { mutableStateOf<WordDetail?>(null) }
     var loading by remember { mutableStateOf(true) }
 
@@ -247,8 +296,10 @@ fun WordDetailScreen(
     val queue = wordQueue ?: browseQueue
     val canSwipe = queue != null && queue.size > 1
     val lastIndex = (queue?.size?.minus(1))?.coerceAtLeast(0) ?: 0
-    var currentIndex by remember(queue) {
-        mutableStateOf(
+    // 用rememberSaveable：按 HOME 切后台被系统回收后重建，仍停在原来那张卡片，
+    // 而不是退回首词重新开始
+    var currentIndex by rememberSaveable(queue) {
+        mutableIntStateOf(
             if (isStudyMode) startIndex.coerceIn(0, lastIndex)
             else (queue?.indexOf(wordId)?.takeIf { it >= 0 } ?: 0).coerceIn(0, lastIndex)
         )
@@ -267,25 +318,114 @@ fun WordDetailScreen(
     var learnedMarked by remember(currentWordId) { mutableStateOf(false) }
     // 点「模糊」后先翻面，等用户在认识/不认识之间做最终判断
     var fuzzyPending by remember(currentIndex) { mutableStateOf(false) }
+    // 本次评分是否点过「模糊」，用于抬高调度里的犹豫度；随单词重置
+    var fuzzyHintUsed by remember(currentWordId) { mutableStateOf(false) }
+    // 本会话的做题速度与正确率统计，用于匹配功能推荐；随背诵队列重置
+    var sessionGraded by remember(queue) { mutableIntStateOf(0) }
+    var sessionCorrect by remember(queue) { mutableIntStateOf(0) }
+    var sessionDurationTotalMs by remember(queue) { mutableStateOf(0L) }
+    // 当前题的前台停留时间：单词出现开始计时，切到后台暂停，回到前台继续累计
+    val answerTimer = remember(currentWordId) { AnswerTimer() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, currentWordId) {
+        answerTimer.restart()
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                // 熄屏/被完全遮挡时也要暂停，后台无人值守的时间不能算成思考时间
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> answerTimer.pause()
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> answerTimer.resume()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            answerTimer.pause()
+        }
+    }
     val total = queue?.size ?: 1
+    // 学习进度水位：只随「往后走」抬升。
+    // 「上一个单词」会让 currentIndex 回退，若直接拿 currentIndex 落盘，
+    // 退出后进度指针会被一起拖回上一词，下次进来重背已背过的内容 —— 回退只能算浏览，
+    // 不允许改复习进度；真正前进（滑动/评分/查词跳转）时水位照常跟上
+    var progressIndex by rememberSaveable(queue) { mutableIntStateOf(currentIndex) }
+    LaunchedEffect(currentIndex) {
+        if (currentIndex > progressIndex) progressIndex = currentIndex
+    }
     // 只有正式背诵会话才写进度：复习队列与"只看一眼"的详情页下标语义不同，
     // 无条件写入会把正常背诵进度挪到无关位置
-    LaunchedEffect(currentIndex, isStudyMode, trackProgress) {
+    LaunchedEffect(progressIndex, isStudyMode, trackProgress) {
         if (isStudyMode && trackProgress) {
-            withContext(Dispatchers.IO) { UserLibrary.saveStudyIndex(dbName, currentIndex) }
+            withContext(Dispatchers.IO) { UserLibrary.saveStudyIndex(dbName, progressIndex) }
         }
     }
 
-    // 学习时长追踪：进入页面开始计时，离开时按分钟累加到打卡记录
-    val sessionStart = remember { System.currentTimeMillis() }
-    DisposableEffect(Unit) {
-        onDispose {
-            val minutes = ((System.currentTimeMillis() - sessionStart) / 60000L).toInt().coerceAtLeast(0)
-            if (minutes > 0) {
-                reviewScope.launch(Dispatchers.IO) {
-                    CheckInManager.accumulate(addMinutes = minutes)
+    // 学习时长追踪：只统计前台时间，按秒级增量上报。
+    // 旧实现只在离开页面时用墙钟差一次性上报，页面常驻学习时今日时长长期不涨，
+    // 进程被系统杀死还会整段丢失；
+    // 修复后：①增量周期从 20 秒收紧到 [STUDY_FLUSH_INTERVAL_MS]，强杀最多丢一个周期；
+    //         ②ON_PAUSE / ON_STOP 与 onDispose 都立即结算并落盘，不再只依赖 onDispose
+    //           （强杀、崩溃时 onDispose 根本不会执行）；
+    //         ③秒级余数落盘（CheckInManager.studyRemainderSeconds 满 60 秒才进位），
+    //           旧实现把 30~59 秒向上取整成 1 分钟，反复进出词卡会凭空刷出大量时长。
+    val studyTimer = remember { AnswerTimer() }
+    // 已上报秒数水位：周期任务与生命周期回调共用同一个结算器，
+    // 保证同一段时间只报一次（旧实现用 Composable state 记录，回调间会读到旧值）
+    val studyReporter = remember { StudySecondsReporter() }
+    // 结算「计时器累计秒数 - 已上报水位」并把差额补报落盘，返回本次补报的秒数
+    val flushStudySeconds: () -> Int = {
+        val pendingSeconds = studyReporter.consume(StudyDuration.toSeconds(studyTimer.elapsedMs()))
+        if (pendingSeconds > 0) {
+            // 不能挂 rememberCoroutineScope：页面销毁时该作用域被取消，补报会丢；
+            // 走 CheckInManager 的进程级作用域，页面退出后仍能落盘
+            CheckInManager.accumulateAsync(addSeconds = pendingSeconds)
+        }
+        pendingSeconds
+    }
+    DisposableEffect(lifecycleOwner) {
+        studyTimer.restart()
+        studyReporter.reset()
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                // 切后台、熄屏、被完全遮挡时先结算：进程随后可能被系统回收，
+                // 这一段前台时长必须立刻落盘，不能等 onDispose
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    studyTimer.pause()
+                    flushStudySeconds()
                 }
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> studyTimer.resume()
+                else -> Unit
             }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            studyTimer.pause()
+            flushStudySeconds()
+        }
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(STUDY_FLUSH_INTERVAL_MS)
+            // 交给进程级写盘作用域，协程被取消也不影响已提交的补报
+            flushStudySeconds()
+        }
+    }
+
+    // 复习调度写入走「常驻非 daemon」单线程队列：切后台/退出页面时在后台把队列刷空，
+    // 否则队列里最后一次评分（可能只有一个词）会随进程回收一起消失，表现为
+    // 「刚点过认识的词，下次进来还是新词」。主线程不能阻塞，所以交给后台等待线程。
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> ReviewScheduler.awaitIdleAsync()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            ReviewScheduler.awaitIdleAsync()
         }
     }
 
@@ -303,6 +443,10 @@ fun WordDetailScreen(
     }
     // 全应用共享的背景采样层
     val liquidBackdrop = LocalAppBackdrop.current
+    // 嵌入式 AI 的可用状态与就地提问上下文：核心可用性不随「AI 提示」总开关变化
+    val embeddedTipsEnabled = rememberEmbeddedTipsEnabled()
+    val askAvailability = rememberCoreAiAvailability()
+    var askContext by remember { mutableStateOf<EmbeddedAskContext?>(null) }
 
     // 搜索弹窗
     var showWordSearch by remember { mutableStateOf(false) }
@@ -341,19 +485,13 @@ fun WordDetailScreen(
 
     /** 学习量与掌握量都要改写整段打卡 JSON，统一放到 IO 线程 */
     fun markLearnedOnce() {
-        reviewScope.launch {
-            withContext(Dispatchers.IO) {
-                CheckInManager.accumulate(addWordsLearned = 1)
-            }
-        }
+        // 用户点完立刻返回时，rememberCoroutineScope 会被取消，写入会丢；
+        // 这里改走 CheckInManager 的进程级作用域
+        CheckInManager.accumulateAsync(addWordsLearned = 1)
     }
 
     fun markMasteredOnce() {
-        reviewScope.launch {
-            withContext(Dispatchers.IO) {
-                CheckInManager.accumulate(addWordsMastered = 1)
-            }
-        }
+        CheckInManager.accumulateAsync(addWordsMastered = 1)
     }
 
     fun closeWordSearch() {
@@ -439,7 +577,7 @@ fun WordDetailScreen(
             dbName = dbName,
             tranCn = word.trans.firstOrNull()?.tranCn,
         )
-        reviewScope.launch {
+        wordCardWriteScope.launch {
             val next = withContext(Dispatchers.IO) {
                 if (current) {
                     UserLibrary.removeFavorite(dbName, word.wordId)
@@ -463,7 +601,7 @@ fun WordDetailScreen(
                 dbName = dbName,
                 tranCn = word.trans.firstOrNull()?.tranCn,
             )
-            reviewScope.launch {
+            wordCardWriteScope.launch {
                 val (wrong, favorite) = withContext(Dispatchers.IO) {
                     UserLibrary.addWrong(entry)
                     val autoFavorite = UserLibrary.autoFavoriteEnabled(dbName)
@@ -477,13 +615,54 @@ fun WordDetailScreen(
     }
 
     fun markKnown() {
-        // 「认识」后从错题本移除
+        // 「认识」不再直接移出错题本：累计答对满阈值才移出，否则提示还差几次。
+        // 与测验答对、错题本手动删除共用 UserLibrary 里的同一道闸，口径一致
         if (isWrong) {
-            reviewScope.launch(Dispatchers.IO) {
-                UserLibrary.removeWrong(dbName, currentWordId)
-                withContext(Dispatchers.Main) { isWrong = false }
+            wordCardWriteScope.launch {
+                val outcome = withContext(Dispatchers.IO) {
+                    UserLibrary.recordWrongCorrect(dbName, currentWordId)
+                }
+                withContext(Dispatchers.Main) {
+                    if (outcome.removed) {
+                        isWrong = false
+                    } else {
+                        Toast.makeText(
+                            context,
+                            "已答对 ${outcome.correctCount}/${WrongBookPolicy.CLEAR_THRESHOLD} 次，" +
+                                "还需 ${outcome.remaining} 次才能移出错题本",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
             }
         }
+    }
+
+    /**
+     * 显式「上一个单词」：把卡片退回队列里的前一张，与左右滑动并存、口径一致。
+     *
+     * 只移动卡片下标，不打学习量、不写 FSRS、不动收藏/错题 ——
+     * 回退是「往回看一眼」，不是一次复习作答；若顺手记一次评分，
+     * 用户每次回退都会凭空多出一条复习记录，复习进度就被污染了。
+     * 已到队列第一个单词时原地不动，只提示边界，不退出页面、不循环到最后一张。
+     */
+    fun goToPreviousWord() {
+        if (!canSwipe) return
+        if (currentIndex <= 0) {
+            Toast.makeText(context, "已经是第一个单词", Toast.LENGTH_SHORT).show()
+            return
+        }
+        // 查词跳转留下的历史优先回退：回到用户真正看过的那张卡，而不是机械减一
+        while (wordHistory.isNotEmpty()) {
+            val prev = wordHistory.removeAt(wordHistory.lastIndex)
+            if (prev in 0 until currentIndex) {
+                currentIndex = prev
+                revealed = false
+                return
+            }
+        }
+        currentIndex -= 1
+        revealed = false
     }
 
     // 有道词典发音 API：https://dict.youdao.com/dictvoice?audio={word}&type={type}
@@ -493,8 +672,42 @@ fun WordDetailScreen(
     DisposableEffect(Unit) {
         onDispose { pronunciationPlayer.release() }
     }
+    // 最近一次发音失败的单词与口音类型：断网或取流失败时在卡片正面给出提示和重试入口
+    var pronunciationFailure by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    // 正在取流的发音请求：先给出即时状态，避免断网或慢网络时用户以为按钮没有响应
+    var pronunciationPending by remember { mutableStateOf<Pair<String, Int>?>(null) }
     val speak: (String, Int) -> Unit = { word, type ->
-        pronunciationPlayer.speak(word, type)
+        pronunciationFailure = null
+        pronunciationPending = word to type
+        // 离线时直接给出卡片内提示，避免 MediaPlayer 先等待一段网络重试
+        if (!hasInternetConnection(context)) {
+            pronunciationPending = null
+            pronunciationFailure = word to type
+        } else {
+            pronunciationPlayer.speak(
+                word = word,
+                type = type,
+                onReady = { ready ->
+                    pronunciationPending = null
+                    pronunciationFailure = if (ready) null else word to type
+                },
+                onDone = { success ->
+                    pronunciationPending = null
+                    pronunciationFailure = if (success) null else word to type
+                },
+            )
+        }
+    }
+    // 发音预热：切词时提前把该词的美音流装进播放器（prepareAsync 不阻塞），
+    // 用户点发音时直接 start，省掉首次播放的取流等待。
+    // 只预热当前词、播放器只保留一个 MediaPlayer：翻页即替换旧流，
+    // 页面销毁时由上面的 DisposableEffect 释放，不会随着背诵累积内存。
+    // 开启自动发音时该词会被 speak 立刻装载，这里不必重复预热
+    LaunchedEffect(detail?.wordId, detail?.headWord, autoSpeak) {
+        val head = detail?.headWord ?: return@LaunchedEffect
+        if (autoSpeak || head.isBlank()) return@LaunchedEffect
+        // setDataSource 走网络，放 IO 线程，避免占用组合线程
+        withContext(Dispatchers.IO) { pronunciationPlayer.preload(head, 2) }
     }
     // 普通模式自动发音：切到新词时播放，开关状态与测验共用。
     // detail 参与 key：首次进入时它还在加载，不带上就永远不会触发第一次发音
@@ -505,7 +718,8 @@ fun WordDetailScreen(
     LaunchedEffect(dbName, currentWordId) {
         loading = true
         revealed = false
-        // 加载期间必须清空旧词：否则收藏/标记会作用在上一个单词上
+        pronunciationFailure = null
+        // 加载期间必须清空旧词：否则收藏标记会作用在上一个单词上
         detail = null
         detail = withContext(Dispatchers.IO) {
             val db = DatabaseManager.openDatabase(context, dbName)
@@ -545,6 +759,16 @@ fun WordDetailScreen(
                     }
                 },
                 actions = {
+                    // 显式「上一词」入口：与右滑回退同一条路径（goToPreviousWord），
+                    // 首个单词时置灰，避免用户以为点了没反应
+                    if (canSwipe) {
+                        TextButton(
+                            onClick = { goToPreviousWord() },
+                            enabled = currentIndex > 0,
+                        ) {
+                            Text("上一词", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
                     IconButton(
                         onClick = {
                             autoSpeak = !autoSpeak
@@ -575,18 +799,10 @@ fun WordDetailScreen(
             )
         }
     ) { padding ->
-        val backgroundBrush = Brush.verticalGradient(
-            colors = listOf(
-                MaterialTheme.colorScheme.background,
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.06f),
-                MaterialTheme.colorScheme.background,
-            )
-        )
         Box(
             modifier = Modifier
                 .padding(padding)
                 .fillMaxSize()
-                .background(backgroundBrush)
         ) {
             // 词条不存在时（复习队列残留、词库换版本后 word_id 变更）给出可返回的提示，
             // 否则整页只有顶栏与评分按钮，点什么都没反应
@@ -665,10 +881,11 @@ fun WordDetailScreen(
                     // 学习卡片：三层视觉层次 + 3D 翻转动画
                     val flipRotation by animateFloatAsState(
                         targetValue = if (revealed) 180f else 0f,
-                        animationSpec = tween(450),
+                        animationSpec = MochiMotionTokens.Control,
                         label = "flipRot",
                     )
-                    Card(
+                    LiquidCard(
+                        backdrop = liquidBackdrop,
                         modifier = Modifier.fillMaxWidth().weight(1f)
                             .offset { IntOffset(dragOffset.x.toInt(), dragOffset.y.toInt()) }
                             .graphicsLayer {
@@ -676,32 +893,29 @@ fun WordDetailScreen(
                                 rotationZ = dragOffset.x * 0.03f
                                 cameraDistance = 12 * density
                                 alpha = 0.96f
+                            }
+                            .clip(GlassShapes.Panel)
+                            .clickable {
+                                // 卡片翻面与评分按钮翻面走同一套计数，避免学习量漏记
+                                if (revealed) {
+                                    revealed = false
+                                } else {
+                                    revealed = true
+                                    if (!learnedMarked) {
+                                        learnedMarked = true
+                                        markLearnedOnce()
+                                    }
+                                }
                             },
                         shape = GlassShapes.Panel,
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.68f)
-                        ),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f)
-                        ),
-                        onClick = {
-                            // 卡片翻面与评分按钮翻面走同一套计数，避免学习量漏记
-                            if (revealed) {
-                                revealed = false
-                            } else {
-                                revealed = true
-                                if (!learnedMarked) {
-                                    learnedMarked = true
-                                    markLearnedOnce()
-                                }
-                            }
-                        },
+                        tier = MochiGlassTier.Thick,
                     ) {
                         AnimatedContent(
                             targetState = revealed,
-                            transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(300)) },
+                            transitionSpec = {
+                                fadeIn(MochiMotionTokens.Fade) togetherWith
+                                    fadeOut(MochiMotionTokens.FadeOut)
+                            },
                             label = "flip",
                             modifier = Modifier.graphicsLayer {
                                 // 卡片旋转过半后，内容反向旋转 180° 抵消镜像
@@ -777,6 +991,27 @@ fun WordDetailScreen(
                                             }
                                         }
                                     }
+                                    pronunciationPending?.let {
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            "正在加载发音…",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    pronunciationFailure?.let { (failedWord, failedType) ->
+                                        Spacer(Modifier.height(8.dp))
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                "发音加载失败，请检查网络后重试",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.error,
+                                            )
+                                            TextButton(onClick = { speak(failedWord, failedType) }) {
+                                                Text("重试")
+                                            }
+                                        }
+                                    }
                                     Spacer(Modifier.height(32.dp))
                                     // 呼吸式引导提示
                                     val breath = rememberInfiniteTransition(label = "breath")
@@ -799,6 +1034,22 @@ fun WordDetailScreen(
                                     modifier = Modifier.fillMaxSize().padding(20.dp)
                                         .verticalScroll(rememberScrollState()),
                                 ) {
+                                    // AI 记忆提示：助记与易混词辨析，按单词缓存；
+                                    // 总开关关闭时隐藏可选卡，就地提问属于核心功能，入口保留
+                                    if (embeddedTipsEnabled) {
+                                        EmbeddedWordTipSection(
+                                            dbName = dbName,
+                                            word = word,
+                                            onAsk = { askContext = it },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    } else {
+                                        PanelEntryChip(
+                                            label = "就这个词问 AI",
+                                            onClick = { askContext = EmbeddedPrompts.wordAskContext(word) },
+                                        )
+                                    }
+                                    Spacer(Modifier.height(12.dp))
                                     // 标题行：单词 + 难度星级 + 显式功能入口
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         // 背面单词本身即查词入口：点击带入搜索并展示结果
@@ -864,6 +1115,14 @@ fun WordDetailScreen(
                                     // 以下是辅助信息：默认展开，直接可见，点击标题可收起
                                     if (word.phrases.isNotEmpty()) {
                                         CollapsibleSection(title = "短语 · ${word.phrases.size}") {
+                                            // 短语用法提示：讲其中一个搭配怎么用，按单词缓存
+                                            EmbeddedPhraseTipSection(
+                                                dbName = dbName,
+                                                word = word,
+                                                onAsk = { askContext = it },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                            Spacer(Modifier.height(6.dp))
                                             word.phrases.forEach {
                                                 Spacer(Modifier.height(8.dp))
                                                 GlassMiniCard(backdrop = liquidBackdrop) {
@@ -980,7 +1239,7 @@ fun WordDetailScreen(
                     // 只有正式背诵会话才显示评分按钮；词库搜索跳转只是看词条
                     if (isStudyMode) {
                         val onGrade: (grade: Int) -> Unit = { grade ->
-                            // grade: 0=不认识, 2=认识。模糊不再作为最终评分，只用于进入翻面判定。
+                            // grade: 0=不认识 2=认识。模糊不再作为最终评分，只用于进入翻面判定。
                             if (!learnedMarked) {
                                 learnedMarked = true
                                 markLearnedOnce()
@@ -990,12 +1249,25 @@ fun WordDetailScreen(
                                 markKnown()
                                 markMasteredOnce()
                             }
-                            // 记录复习结果并安排下一次到期日；读写独立 SP，放到 IO 线程
-                            reviewScope.launch {
-                                withContext(Dispatchers.IO) {
-                                    ReviewScheduler.record(dbName, currentWordId, grade)
-                                }
-                            }
+                            // 记录复习结果并安排下一次到期日。
+                            // 耗时取本题的前台停留时间，点过「模糊」时一并抬高犹豫度
+                            val durationMs = answerTimer.elapsedMs()
+                            val fuzzyHint = fuzzyHintUsed
+                            fuzzyHintUsed = false
+                            ReviewScheduler.recordAnswerAsync(
+                                dbName = dbName,
+                                wordId = currentWordId,
+                                correct = grade != 0,
+                                durationMs = durationMs,
+                                source = AnswerSource.STUDY,
+                                fuzzyHint = fuzzyHint,
+                                wordLength = detail?.headWord?.length ?: currentWordId.length,
+                                meaningChars = detail?.trans?.sumOf { it.tranCn.orEmpty().length } ?: 0,
+                            )
+                            // 更新本会话的做题速度与正确率，供功能推荐匹配
+                            sessionGraded++
+                            sessionDurationTotalMs += durationMs
+                            if (grade == 2) sessionCorrect++
                             if (currentIndex < total - 1) {
                                 currentIndex++
                             } else {
@@ -1007,6 +1279,37 @@ fun WordDetailScreen(
                                 onBack()
                             }
                         }
+                        // 学习节奏推荐：按本会话的做题速度与正确率匹配最该用的功能
+                        val matchedWord = detail
+                        if (sessionGraded >= StudyPaceMatcher.MIN_GRADED && matchedWord != null) {
+                            val featureMatch = remember(sessionGraded, sessionCorrect, sessionDurationTotalMs) {
+                                StudyPaceMatcher.match(
+                                    averageDurationMs = sessionDurationTotalMs / sessionGraded,
+                                    accuracy = sessionCorrect.toDouble() / sessionGraded,
+                                )
+                            }
+                            // 预加载：推荐出现时先把助记等内容生成好，点开即读缓存
+                            PreloadFeatureContent(
+                                match = featureMatch,
+                                dbName = dbName,
+                                word = matchedWord,
+                            )
+                            StudyFeatureMatchBar(
+                                match = featureMatch,
+                                onAction = {
+                                    when (featureMatch.kind) {
+                                        StudyPaceMatcher.FeatureKind.EXAMPLE_CONTEXT -> {
+                                            closeWordSearch()
+                                            showSpellPanel = false
+                                            showExamplePanel = true
+                                        }
+                                        else -> {
+                                            askContext = EmbeddedPrompts.wordAskContext(matchedWord)
+                                        }
+                                    }
+                                },
+                            )
+                        }
                         // 底部悬浮操作栏：液态玻璃底板 + 按钮色彩层级化
                         LiquidGlassBottomBar(
                             backdrop = liquidBackdrop,
@@ -1016,47 +1319,54 @@ fun WordDetailScreen(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                OutlinedButton(
+                                LiquidButton(
                                     onClick = { onGrade(0) },
-                                    modifier = Modifier.weight(1f).height(52.dp),
-                                    shape = GlassShapes.Item,
-                                    colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.error,
-                                    ),
-                                    border = androidx.compose.foundation.BorderStroke(
-                                        1.dp, MaterialTheme.colorScheme.error,
-                                    ),
+                                    backdrop = liquidBackdrop,
+                                    height = 52.dp,
+                                    surfaceColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.38f),
+                                    modifier = Modifier.weight(1f),
                                 ) {
                                     Text(
                                         if (isWrong) "不认识 ✓" else if (fuzzyPending) "还不认识" else "不认识",
                                         style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
                                     )
                                 }
                                 // 模糊只负责翻面，随后让用户明确判断认识还是不认识
                                 if (!fuzzyPending) {
-                                    androidx.compose.material3.FilledTonalButton(
+                                    LiquidButton(
                                         onClick = {
                                             revealed = true
                                             fuzzyPending = true
+                                            fuzzyHintUsed = true
                                             if (!learnedMarked) {
                                                 learnedMarked = true
                                                 markLearnedOnce()
                                             }
                                         },
-                                        modifier = Modifier.weight(1f).height(52.dp),
-                                        shape = GlassShapes.Item,
+                                        backdrop = liquidBackdrop,
+                                        height = 52.dp,
+                                        surfaceColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                                        modifier = Modifier.weight(1f),
                                     ) {
-                                        Text("模糊", style = MaterialTheme.typography.labelLarge)
+                                        Text(
+                                            "模糊",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        )
                                     }
                                 }
-                                Button(
+                                LiquidButton(
                                     onClick = { onGrade(2) },
-                                    modifier = Modifier.weight(1f).height(52.dp),
-                                    shape = GlassShapes.Item,
+                                    backdrop = liquidBackdrop,
+                                    height = 52.dp,
+                                    surfaceColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                    modifier = Modifier.weight(1f),
                                 ) {
                                     Text(
                                         if (fuzzyPending) "认识了" else "认识",
                                         style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                                     )
                                 }
                             }
@@ -1065,6 +1375,16 @@ fun WordDetailScreen(
                 }
             }
         }
+    }
+
+    // 就地提问弹窗：把当前单词作为背景，回答在这里直接展示，不必跳到独立对话页
+    val askTarget = askContext
+    if (askTarget != null) {
+        EmbeddedAskDialog(
+            context = askTarget,
+            availability = askAvailability,
+            onDismiss = { askContext = null },
+        )
     }
 
     if (showWordSearch) {
@@ -1264,19 +1584,8 @@ fun WordDetailScreen(
     }
 }
 
-/** 背面分节标题：统一主色 + 半粗体 + 上边距 */
-@Composable
-private fun SectionHeader(title: String) {
-    Spacer(Modifier.height(16.dp))
-    Text(title, fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.primary)
-}
-
 /**
- * 可折叠分节：默认展开，用户点击标题可收起/再展开。
- * 用于短语 / 例句 / 记忆法 / 同义词 / 反义词 / 派生词等辅助信息，
- * 翻面后直接展示全部内容，需要时再点标题收起。
- */
+ * 可折叠分节：默认展开，用户点击标题可收起/再展开。 * 用于短语 / 例句 / 记忆法 / 同义词 / 反义词 / 派生词等辅助信息， * 翻面后直接展示全部内容，需要时再点标题收起。 */
 @Composable
 private fun CollapsibleSection(
     title: String,
@@ -1314,8 +1623,7 @@ private fun CollapsibleSection(
 }
 
 /**
- * 背面功能入口小胶囊：例句 / 拼写面板只能由用户主动点击打开，
- * 不再由滑动或滚动隐式触发。
+ * 背面功能入口小胶囊：例句 / 拼写面板只能由用户主动点击打开， * 不再由滑动或滚动隐式触发。
  */
 @Composable
 private fun PanelEntryChip(
@@ -1360,56 +1668,12 @@ private fun PanelEntryChip(
 }
 
 /**
- * 圆形发音按钮：主色背景 + 按压 scale 动画
- */
-@Composable
-private fun PronounceButton(
-    label: String,
-    onClick: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.9f else 1f,
-        animationSpec = tween(120),
-        label = "pronounceScale",
-    )
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(56.dp)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer)
-                .clickable(interactionSource = interaction, indication = null) { onClick() },
-            contentAlignment = Alignment.Center,
-        ) {
-            Image(
-                painter = painterResource(R.drawable.phonograph),
-                contentDescription = label,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.size(32.dp),
-            )
-        }
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-/**
  * 详情页骨架屏：模拟 Hero 区 + 释义区布局
  */
 @Composable
 private fun DetailSkeleton() {
+    // 所有占位块共享同一个呼吸动画，避免一次加载起 6 个 InfiniteTransition
+    val shimmerAlpha = rememberShimmerAlpha()
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -1418,7 +1682,7 @@ private fun DetailSkeleton() {
             modifier = Modifier.fillMaxWidth().weight(1f),
             shape = GlassShapes.Card,
             colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
             ),
         ) {
             Column(
@@ -1427,6 +1691,7 @@ private fun DetailSkeleton() {
                 verticalArrangement = Arrangement.Center,
             ) {
                 ShimmerBox(
+                    alpha = shimmerAlpha,
                     modifier = Modifier
                         .width(200.dp)
                         .height(48.dp)
@@ -1434,6 +1699,7 @@ private fun DetailSkeleton() {
                 )
                 Spacer(Modifier.height(16.dp))
                 ShimmerBox(
+                    alpha = shimmerAlpha,
                     modifier = Modifier
                         .width(160.dp)
                         .height(20.dp)
@@ -1441,8 +1707,8 @@ private fun DetailSkeleton() {
                 )
                 Spacer(Modifier.height(24.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    ShimmerBox(modifier = Modifier.size(56.dp).clip(CircleShape))
-                    ShimmerBox(modifier = Modifier.size(56.dp).clip(CircleShape))
+                    ShimmerBox(alpha = shimmerAlpha, modifier = Modifier.size(56.dp).clip(CircleShape))
+                    ShimmerBox(alpha = shimmerAlpha, modifier = Modifier.size(56.dp).clip(CircleShape))
                 }
             }
         }
@@ -1451,17 +1717,15 @@ private fun DetailSkeleton() {
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            ShimmerBox(modifier = Modifier.weight(1f).height(52.dp).clip(GlassShapes.Item))
-            ShimmerBox(modifier = Modifier.weight(1f).height(52.dp).clip(GlassShapes.Item))
-            ShimmerBox(modifier = Modifier.weight(1f).height(52.dp).clip(GlassShapes.Item))
+            ShimmerBox(alpha = shimmerAlpha, modifier = Modifier.weight(1f).height(52.dp).clip(GlassShapes.Item))
+            ShimmerBox(alpha = shimmerAlpha, modifier = Modifier.weight(1f).height(52.dp).clip(GlassShapes.Item))
+            ShimmerBox(alpha = shimmerAlpha, modifier = Modifier.weight(1f).height(52.dp).clip(GlassShapes.Item))
         }
     }
 }
 
 /**
- * 背诵会话包装器：从数据库加载全部 wordId，再以队列模式
- * 委托给 [WordDetailScreen] 顺序背诵。点击「开始背诵」即进入。
- */
+ * 背诵会话包装器：从数据库加载全部 wordId，再以队列模式 * 委托给 [WordDetailScreen] 顺序背诵。点击「开始背诵」即进入。 */
 @Composable
 fun WordStudyScreen(
     dbName: String,
@@ -1512,8 +1776,8 @@ fun WordStudyScreen(
             val ids = checkNotNull(wordIds) { "词库列表尚未加载完成" }
             // 若指定了起始单词，则从该单词开始；否则读取上次进度。
             // 起始下标必须夹到合法范围：
-            // ① 跨词库跳转时 indexOf 返回 -1；
-            // ② 回退到的 studyIndex 可能已超出当前词库长度（词库变小 / 切换过词库）。
+            // ①跨词库跳转时 indexOf 返回 -1；
+            // ②回退到的 studyIndex 可能已超出当前词库长度（词库变小 / 切换过词库）。
             // 任何一种都会让下面的 ids[startIdx] 直接越界崩溃。
             val startIdx = if (reviewQueue.isNotEmpty()) {
                 0
@@ -1555,8 +1819,7 @@ fun WordStudyScreen(
 }
 
 /**
- * 液态玻璃小卡片：用于短语、例句等辅助信息。
- */
+ * 液态玻璃小卡片：用于短语、例句等辅助信息。 */
 @Composable
 private fun GlassMiniCard(
     backdrop: Backdrop,
@@ -1575,8 +1838,7 @@ private fun GlassMiniCard(
 }
 
 /**
- * 紧凑发音按钮：正面使用，不抢单词风头。
- */
+ * 紧凑发音按钮：正面使用，不抢单词风头。 */
 @Composable
 private fun CompactPronounceButton(label: String, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
@@ -1604,28 +1866,30 @@ private fun CompactPronounceButton(label: String, onClick: () -> Unit) {
     }
 }
 
+/** 有道发音需要网络；离线时直接显示卡片内提示，不启动 MediaPlayer 重试 */
+private fun hasInternetConnection(context: Context): Boolean {
+    val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
+    val network = manager.activeNetwork ?: return false
+    val capabilities = manager.getNetworkCapabilities(network) ?: return false
+    return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+}
+
 /**
- * 吞掉点击事件：用于词性缩写、中文释义等不可交互文本。
- *
- * 背面整张卡片有 onClick（轻触翻面），而 Text 本身不消费触摸，
- * 点在词性缩写上会一路冒泡到卡片，导致「点 vt 却翻回正面」。
- * 这里用 pointerInput 消费 tap，同时不消费拖动，不影响内部滚动。
- */
+ * 吞掉点击事件：用于词性缩写、中文释义等不可交互文本。 *
+ * 背面整张卡片有onClick（轻触翻面），而 Text 本身不消费触摸，
+ * 点在词性缩写上会一路冒泡到卡片，导致「点 vt 却翻回正面」。 * 这里用 pointerInput 消费 tap，同时不消费拖动，不影响内部滚动。 */
 private fun Modifier.swallowTaps(): Modifier = this.pointerInput(Unit) {
     detectTapGestures { }
 }
 
 /**
- * 永远不会是英文单词的词性缩写：出现在任何位置都不做查词链接。
- */
+ * 永远不会是英文单词的词性缩写：出现在任何位置都不做查词链接。 */
 private val ALWAYS_POS_TOKENS = setOf(
     "vt", "vi", "adj", "adv", "prep", "pron", "conj", "aux", "abbr", "phr",
 )
 
 /**
- * 仅当位于文本开头（词性前缀位置）时才视为词性缩写的 token。
- * 这些字母组合本身可能是正常单词（如 art、ad），只在行首排除，避免误伤正文。
- */
+ * 仅当位于文本开头（词性前缀位置）时才视为词性缩写的 token。 * 这些字母组合本身可能是正常单词（如 art、ad），只在行首排除，避免误伤正文。 */
 private val LEADING_POS_TOKENS = ALWAYS_POS_TOKENS + setOf(
     "v", "n", "a", "ad", "art", "num", "int", "pl", "ph", "auxiliary",
 )

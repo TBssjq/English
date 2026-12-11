@@ -155,9 +155,14 @@ fun LiquidBottomTabs(
         }
 
         val decorations = GlassQuality.decorationsEnabled
-        val barModifier = remember(backdrop, dampedDragAnimation, containerColor, decorations) {
+        val prismOn = GlassQuality.prismEnabled
+        val prismPalette = prismColors(palette.isDark)
+        val barFocus = rememberPrismFocus()
+        val indicatorFocus = rememberPrismFocus()
+        val barModifier = remember(backdrop, dampedDragAnimation, containerColor, decorations, prismOn, prismPalette, barFocus) {
             Modifier
                 .graphicsLayer { translationX = panelOffset }
+                .then(if (prismOn) Modifier.prismFocus(barFocus) else Modifier)
                 .drawBackdrop(
                     backdrop = backdrop,
                     shape = GlassShapes.PillBlock,
@@ -184,7 +189,18 @@ fun LiquidBottomTabs(
                         scaleX = scale
                         scaleY = scale
                     },
-                    onDrawSurface = { drawRect(containerColor) },
+                    onDrawSurface = {
+                        drawRect(containerColor)
+                        if (prismOn) {
+                            drawPrismLayers(
+                                shape = Capsule,
+                                focus = barFocus,
+                                spec = PrismSpec(rim = true, caustic = true, ripple = true),
+                                colors = prismPalette,
+                                isDark = palette.isDark,
+                            )
+                        }
+                    },
                 )
                 .height(64f.dp)
                 .fillMaxWidth()
@@ -196,7 +212,7 @@ fun LiquidBottomTabs(
 
         val indicatorModifier = remember(
             backdrop, dampedDragAnimation, isLtr, tabWidth, tabsCount,
-            palette.isDark, decorations,
+            palette.isDark, decorations, prismOn, prismPalette, indicatorFocus,
         ) {
             Modifier
                 .padding(horizontal = 4f.dp)
@@ -205,6 +221,7 @@ fun LiquidBottomTabs(
                         if (isLtr) dampedDragAnimation.value * tabWidth + panelOffset
                         else size.width - (dampedDragAnimation.value + 1f) * tabWidth + panelOffset
                 }
+                .then(if (prismOn) Modifier.prismFocus(indicatorFocus) else Modifier)
                 .drawBackdrop(
                     backdrop = backdrop,
                     shape = GlassShapes.PillBlock,
@@ -243,11 +260,20 @@ fun LiquidBottomTabs(
                     onDrawSurface = {
                         val progress = dampedDragAnimation.pressProgress
                         drawRect(
-                            if (palette.isDark) Color.White.copy(0.1f)
-                            else Color.Black.copy(0.1f),
+                            if (palette.isDark) Color.White.copy(0.10f)
+                            else Color.White.copy(0.55f),
                             alpha = 1f - progress
                         )
                         drawRect(Color.Black.copy(alpha = 0.03f * progress))
+                        if (prismOn) {
+                            drawPrismLayers(
+                                shape = Capsule,
+                                focus = indicatorFocus,
+                                spec = PrismSpec(rim = true, ring = true, caustic = true, ripple = true),
+                                colors = prismPalette,
+                                isDark = palette.isDark,
+                            )
+                        }
                     },
                 )
                 .height(56f.dp)

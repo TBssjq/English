@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -72,6 +73,8 @@ import com.ssjq.english.R
 import com.ssjq.english.data.LibraryCatalog
 import com.ssjq.english.data.UserLibrary
 import com.ssjq.english.data.WordEntry
+import com.ssjq.english.data.WrongBookPolicy
+import com.ssjq.english.ui.common.LiquidGlassDialog
 import com.ssjq.english.ui.common.LiquidGlassListItem
 import com.ssjq.english.ui.nav.LibraryType
 import kotlinx.coroutines.CancellationException
@@ -79,7 +82,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.widget.Toast
-import androidx.compose.material3.AlertDialog
 import androidx.compose.ui.platform.LocalContext
 
 /**
@@ -137,44 +139,80 @@ fun LibraryScreen(
     // 旧实现协程里未捕获的异常会直接抛到主线程导致闪退，
     // 且失败时界面还会显示「已删除」的假象。
     pendingDelete?.let { target ->
-        AlertDialog(
+        // 错题本删除前先看阈值：未累计答对 5 次的词不允许移出，
+        // 弹窗退化为「说明为何删不掉」，避免用户以为按钮坏了
+        val canClear = type != LibraryType.WRONG ||
+            UserLibrary.canClearWrong(target.dbName, target.wordId)
+        val progressText = if (type == LibraryType.WRONG) {
+            WrongBookPolicy.progressText(UserLibrary.wrongCorrectCount(target.dbName, target.wordId))
+        } else {
+            ""
+        }
+        LiquidGlassDialog(
+            backdrop = liquidBackdrop,
             onDismissRequest = { pendingDelete = null },
-            title = { Text(if (type == LibraryType.WRONG) "移出错题本？" else "取消收藏？") },
-            text = {
-                Text(
-                    "「${target.headWord}」将从${if (type == LibraryType.WRONG) "错题本" else "收藏夹"}中移除，" +
-                        "此操作不可撤销。",
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingDelete = null
-                        scope.launch {
-                            val error = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    // 全部词库视图下必须按条目自身所属词库删除
-                                    when (type) {
-                                        LibraryType.WRONG ->
-                                            UserLibrary.removeWrong(target.dbName, target.wordId)
-                                        LibraryType.FAVORITE ->
-                                            UserLibrary.removeFavorite(target.dbName, target.wordId)
-                                    }
-                                }.exceptionOrNull()
+        ) {
+            Text(
+                when {
+                    type == LibraryType.FAVORITE -> "取消收藏？"
+                    canClear -> "移出错题本？"
+                    else -> "还不能移出错题本"
+                },
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                when {
+                    type == LibraryType.FAVORITE ->
+                        "「${target.headWord}」将从收藏夹中移除，此操作不可撤销。"
+                    canClear ->
+                        "「${target.headWord}」将从错题本中移除，此操作不可撤销。"
+                    else ->
+                        "「${target.headWord}」$progressText。" +
+                            "错题需要累计答对 ${WrongBookPolicy.CLEAR_THRESHOLD} 次才会移出错题本，" +
+                            "答错一次会重新累计，请在测验或词卡里继续复习。"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(20.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                if (canClear) {
+                    TextButton(onClick = { pendingDelete = null }) { Text("取消") }
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(
+                        onClick = {
+                            pendingDelete = null
+                            scope.launch {
+                                val error = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        // 全部词库视图下必须按条目自身所属词库删除
+                                        when (type) {
+                                            LibraryType.WRONG ->
+                                                UserLibrary.removeWrong(target.dbName, target.wordId)
+                                            LibraryType.FAVORITE ->
+                                                UserLibrary.removeFavorite(target.dbName, target.wordId)
+                                        }
+                                    }.exceptionOrNull()
+                                }
+                                if (error != null) {
+                                    if (error is CancellationException) throw error
+                                    Toast.makeText(context, "删除失败：${error.message ?: "未知错误"}", Toast.LENGTH_SHORT).show()
+                                }
+                                reloadEntries()
                             }
-                            if (error != null) {
-                                if (error is CancellationException) throw error
-                                Toast.makeText(context, "删除失败：${error.message ?: "未知错误"}", Toast.LENGTH_SHORT).show()
-                            }
-                            reloadEntries()
-                        }
-                    },
-                ) { Text("删除") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text("取消") }
-            },
-        )
+                        },
+                    ) { Text("删除") }
+                } else {
+                    // 未达标：只给「知道了」，不做任何删除动作
+                    TextButton(onClick = { pendingDelete = null }) { Text("知道了") }
+                }
+            }
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -281,6 +319,20 @@ private fun LibraryRow(
                     Text(it, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                // 错题本把「还需答对几次才能移出」直接写在列表里：
+                // 否则删除按钮被阈值拦下时，用户无从判断自己差在哪
+                if (type == LibraryType.WRONG) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        WrongBookPolicy.progressText(
+                            UserLibrary.wrongCorrectCount(entry.dbName, entry.wordId),
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 // 全部词库视图里条目来自不同词库，标出中文词库名才看得出来源
                 Spacer(Modifier.height(2.dp))

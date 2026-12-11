@@ -17,6 +17,14 @@ val ksStorePassword: String? = keystoreProps.getProperty("storePassword")
 val ksKeyAlias: String? = keystoreProps.getProperty("keyAlias")
 val ksKeyPassword: String? = keystoreProps.getProperty("keyPassword")
 
+// Gitee Release 附件限制 100 MB。默认保留真机与模拟器双 ABI；
+// 构建 Gitee 包时传 -PreleaseAbiFilters=arm64-v8a，只打真机架构。
+val configuredAbiFilters = (findProperty("releaseAbiFilters") as? String)
+    ?.split(",")
+    ?.map { it.trim() }
+    ?.filter { it.isNotEmpty() }
+    ?: listOf("arm64-v8a", "x86_64")
+
 android {
     namespace = "com.ssjq.english"
     compileSdk {
@@ -25,14 +33,30 @@ android {
         }
     }
 
+    // llama.cpp 由 NDK 现场编译，版本与 local.properties 指向的 SDK 侧 NDK 保持一致
+    ndkVersion = "28.2.13676358"
+
     defaultConfig {
         applicationId = "com.ssjq.english"
         minSdk = 29
         targetSdk = 36
-        versionCode = 7
-        versionName = "2.5"
+        versionCode = 8
+        versionName = "3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // 发布包同时包含真机 arm64-v8a 与模拟器 x86_64；
+        // 两者均为 64 位，避免只装到模拟器架构。
+        ndk {
+            abiFilters += configuredAbiFilters
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     signingConfigs {

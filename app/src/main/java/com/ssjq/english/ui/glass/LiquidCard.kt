@@ -26,13 +26,17 @@ fun LiquidCard(
     shape: Shape = GlassShapes.Card,
     tint: Color = Color.Unspecified,
     surfaceColor: Color? = null,
-    blurRadius: Dp = 6.dp,
-    lensHeight: Dp = 14.dp,
-    lensAmount: Dp = 26.dp,
+    tier: MochiGlassTier = MochiGlassTier.Regular,
+    blurRadius: Dp = MochiGlassTiers.spec(tier).blurRadius,
+    lensHeight: Dp = MochiGlassTiers.spec(tier).lensHeight,
+    lensAmount: Dp = MochiGlassTiers.spec(tier).lensAmount,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val palette = LocalGlassPalette.current
-    val resolvedSurfaceColor = surfaceColor ?: palette.surfaceTint
+    val tierSpec = MochiGlassTiers.spec(tier)
+    val resolvedSurfaceColor = surfaceColor ?: palette.surfaceTint.copy(
+        alpha = (palette.surfaceTint.alpha * tierSpec.surfaceAlphaMultiplier).coerceIn(0f, 1f),
+    )
     val highlight = Highlight.Default.copy(alpha = if (palette.isDark) 0.7f else 0.55f)
     val shadow = Shadow(radius = 18f.dp, color = palette.shadowColor)
     val glass = rememberGlassSurfaceModifier(
@@ -48,6 +52,9 @@ fun LiquidCard(
         innerShadow = null,
         enableChromaticAberration = false,
         enableVibrancy = false,
+        // 静态卡片只保留顶部柔光和顶边高光，不挂指针监听；
+        // 内部按钮各自处理按压光学，避免每张卡片都维护一套 PrismFocus
+        prism = PrismSpec.None,
     )
     Box(modifier = modifier.then(glass), content = content)
 }

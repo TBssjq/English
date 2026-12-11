@@ -1,80 +1,127 @@
-*.iml
-.idea/
-.vscode/
-.codebuddy/
-.trae/
-.dbg/
-
-.gradle
-/local.properties
-/keystore.properties
-.idea/
-!.idea/codeStyles/
-!.idea/inspectionProfiles/
-.DS_Store
-/build
-/app/build
-/app/release
-/captures
-.externalNativeBuild
-.cxx
+# ---------- Gradle 与 Android 构建产物 ----------
+.gradle/
+build/
+**/build/
+/app/build/
+/app/release/
+/captures/
 *.apk
 *.ap_
 *.aab
-*.jks
-*.keystore
-# 签名密钥库（main 无扩展名，需显式忽略，避免推送到远程泄露）
-/signing/
-*.proguard.cfg
-proguard/
+*.idsig
+*.dex
+*.class
+*.hprof
 mapping.txt
 seeds.txt
 usage.txt
 resources.txt
-tmp/
-kotlin/
+*.proguard.cfg
+proguard/
+*.prof
+*.jfr
+
+# 原生构建中间产物
+.externalNativeBuild/
+.cxx/
+**/.cxx/
+/app/.cxx/
+/obj/
+**/obj/
+*.o
+*.obj
+
+# 测试与覆盖率
+/app/build/test-results/
+/app/build/reports/
+/app/build/outputs/
+/app/build/intermediates/
+/app/build/generated/
+/app/build/tmp/
+/app/build/kotlin/
+/app/build/kspCaches/
+/app/build/tmp/kotlin-classes/
+*.exec
+*.ec
+coverage/
+jacoco.exec
+
+# ---------- 本地配置与签名（不得入库） ----------
+local.properties
+keystore.properties
+secrets.properties
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.jceks
+*.bks
+*.p8
+*.mobileprovision
+/signing/
+
+# ---------- IDE 与编辑器 ----------
+*.iml
+.idea/
+!.idea/codeStyles/
+!.idea/inspectionProfiles/
+.vscode/
+*.code-workspace
 .navigation/
-*.hprof
-*.arr
-*.swp
-*~.nib
+.kotlin/
+.fleet/
 
-# Gradle
-.gradle/
-build/
-!gradle/wrapper/gradle-wrapper.jar
-
-# OS
+# ---------- 操作系统 ----------
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100/
+.Trashes/
 Thumbs.db
 ehthumbs.db
 Desktop.ini
+$RECYCLE.BIN/
+*.lnk
 
-# VS Code
-.vscode/
-*.code-workspace
-
-# Android Studio
-*.apk
-*.ap_
-*.dex
-*.class
-
-# Logs
+# ---------- 日志与临时文件 ----------
 *.log
-
-# 项目截图与临时文件（不纳入版本控制）
+/temp/
+/tmp/
 /shot*.png
 /compile_error.txt
+*.tmp
+*.temp
+*.swp
+*.swo
+*.dump
+*.trace
+*.stackdump
+*~
 
-# Kotlin 增量编译缓存
-.kotlin/
+# 合并/编辑器残留
+*.orig
+*.rej
+*.bak
 
-# 第三方参考仓库与安装中间产物
-/.reference/
-/AndroidLiquidGlass-kmp/
-
-# SQLite 运行时生成的词库日志
+# SQLite 运行时日志
 *.db-wal
 *.db-shm
-/temp/
-/PROGRAM_FLOW.md
+
+# ---------- 第三方参考与 AI 工具本地配置 ----------
+/.reference/
+/AndroidLiquidGlass-kmp/
+/.codebuddy/
+/.trae/
+/.dbg/
+/.claude/
+/.cursor/
+/.fleet/
+
+# ---------- Android 本地凭据 ----------
+/app/google-services.json

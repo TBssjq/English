@@ -5,34 +5,39 @@ import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.saveable.rememberSaveable
-import com.ssjq.english.ui.glass.GlassBackdropSpec
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import com.ssjq.english.ui.glass.LocalAppBackdrop
-import androidx.compose.ui.graphics.Brush
+import com.ssjq.english.ui.motion.MochiMotionTokens
+import com.ssjq.english.ui.theme.PrismBackdropBackground
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,7 +49,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -64,12 +68,8 @@ import com.ssjq.english.ui.common.GlassDialogHost
 import com.ssjq.english.ui.common.LiquidGlassDialog
 import com.ssjq.english.ui.glass.LiquidBottomTab
 import com.ssjq.english.ui.glass.LiquidBottomTabs
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.MenuBook
-import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material3.Icon
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
+import com.ssjq.english.R
 import com.ssjq.english.ui.nav.MainTab
 import com.ssjq.english.ui.crazyquiz.CrazyQuizScreen
 import com.ssjq.english.ui.home.HomeScreen
@@ -81,11 +81,14 @@ import com.ssjq.english.ui.nav.Home
 import com.ssjq.english.ui.nav.LibraryRoute
 import com.ssjq.english.ui.nav.LibraryType
 import com.ssjq.english.ui.nav.QuizRoute
+import com.ssjq.english.ui.nav.RouteCodec
 import com.ssjq.english.ui.nav.SearchRoute
 import com.ssjq.english.ui.nav.WordDetailRoute
 import com.ssjq.english.ui.nav.WordListRoute
 import com.ssjq.english.ui.nav.WordStudyRoute
 import com.ssjq.english.ui.library.LibraryScreen
+import com.ssjq.english.ui.localai.LocalAiScreen
+import com.ssjq.english.ui.nav.LocalAiRoute
 import com.ssjq.english.ui.search.SearchScreen
 import com.ssjq.english.ui.worddetail.WordDetailScreen
 import com.ssjq.english.ui.worddetail.WordStudyScreen
@@ -99,10 +102,11 @@ import kotlinx.coroutines.async
  * 页面列表用 mutableStateListOf 维护，BackHandler 接管系统返回键。
  * 不依赖 Navigation 3，避免新库版本/API 不稳定导致的编译问题。
  */
-private fun MainTab.glassIcon(): ImageVector = when (this) {
-    MainTab.STUDY -> Icons.AutoMirrored.Filled.MenuBook
-    MainTab.ACHIEVEMENT -> Icons.Filled.EmojiEvents
-    MainTab.ABOUT -> Icons.Filled.Person
+// 底栏图标改用植物大战僵尸素材（图鉴 / 奖杯 / 礼盒），彩色位图需要保持原色不做 tint
+private fun MainTab.glassIconRes(): Int = when (this) {
+    MainTab.STUDY -> R.drawable.pvz_almanac
+    MainTab.ACHIEVEMENT -> R.drawable.pvz_trophy
+    MainTab.ABOUT -> R.drawable.pvz_present
 }
 
 private fun MainTab.glassLabel(): String = when (this) {
@@ -111,7 +115,7 @@ private fun MainTab.glassLabel(): String = when (this) {
     MainTab.ABOUT -> "关于作者"
 }
 
-/** 全局更新与公告弹窗使用同一条队列，同一时刻只显示一个 */
+/** 全局更新提示与公告提示使用同一条队列，同一时刻只显示一个 */
 private sealed interface GlobalDialogState {
     data class Update(val version: AppVersion) : GlobalDialogState
     data class Notice(val notice: NoticeData) : GlobalDialogState
@@ -119,9 +123,20 @@ private sealed interface GlobalDialogState {
 
 @Composable
 fun AppNav() {
-    // 页面列表：首项为当前页签的根页面，末项为当前显示页。
+    // 页面列表：首项为当前页签的根页面，末项为当前显示页面。
     // 列表只有 1 个元素时处于顶层，此时显示底部导航栏。
-    val backStack = remember { mutableStateListOf<Any>(Home) }
+    // 用 rememberSaveable + RouteCodec 存进 SavedState：按 HOME 切后台被系统回收后，
+    // 重建时能回到原来的页面（否则会直接落到首页，正在背的单词卡丢失）
+    val backStackSaver = androidx.compose.runtime.saveable.listSaver<SnapshotStateList<Any>, String>(
+        save = { stack -> stack.mapNotNull { RouteCodec.encode(it) } },
+        restore = { saved ->
+            mutableStateListOf<Any>().apply {
+                saved.mapNotNullTo(this) { RouteCodec.decode(it) }
+                if (isEmpty()) add(Home)
+            }
+        },
+    )
+    val backStack = rememberSaveable(saver = backStackSaver) { mutableStateListOf<Any>(Home) }
     var currentTab by rememberSaveable { mutableStateOf(MainTab.STUDY) }
     val context = LocalContext.current
 
@@ -140,23 +155,30 @@ fun AppNav() {
     var activeDialog by remember { mutableStateOf<GlobalDialogState?>(null) }
     val dialogHostBusy = GlassDialogHost.isDialogVisible
 
+    // 启动阶段的弹窗按固定优先级排队：更新提示优先于公告提示，一次启动最多出现一个。
+    // 模型下载提示不参与启动抢位，改到进入本地 AI 页面时再出现。
     // 网络请求绑定 LaunchedEffect 生命周期；Activity 销毁后不会继续写入界面状态
     LaunchedEffect(Unit) {
         val updateCheck = async(Dispatchers.IO) { AppUpdateManager.checkUpdate(context) }
         val noticeFetch = async(Dispatchers.IO) { AppUpdateManager.fetchNotice() }
         try {
+            var pending: GlobalDialogState? = null
             val (version, updateResult) = updateCheck.await()
             if (updateResult == UpdateResult.NEW_VERSION_AVAILABLE && version != null) {
-                dialogQueue = dialogQueue + GlobalDialogState.Update(version)
+                pending = GlobalDialogState.Update(version)
             }
 
-            // 每次启动都拉一次：同一条公告只弹一次，服务端换了公告就再弹一次
-            val (notice, noticeResult) = noticeFetch.await()
-            if (noticeResult == NoticeResult.HAS_NOTICE && notice != null && notice.hasContent() &&
-                UserManager.announcementSeenKey() != notice.seenKey()
-            ) {
-                dialogQueue = dialogQueue + GlobalDialogState.Notice(notice)
+            // 已经排上更新提示时不再追加公告，避免启动阶段连续打断。
+            // 公告每次都拉，同一条公告只弹一次，服务端换了公告就再弹一次。
+            if (pending == null) {
+                val (notice, noticeResult) = noticeFetch.await()
+                if (noticeResult == NoticeResult.HAS_NOTICE && notice != null && notice.hasContent() &&
+                    UserManager.announcementSeenKey() != notice.seenKey()
+                ) {
+                    pending = GlobalDialogState.Notice(notice)
+                }
             }
+            pending?.let { dialogQueue = dialogQueue + it }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             Toast.makeText(context, "检查更新失败，请稍后重试", Toast.LENGTH_SHORT).show()
@@ -283,10 +305,13 @@ fun AppNav() {
 
     // 全应用唯一的背景采样源：所有页面、底栏与弹窗共用这一层固定背景。
     val appBackdrop = rememberLayerBackdrop()
-    val blobAlphas = GlassBackdropSpec.blobAlphas()
+    // 悬浮底栏高度 64dp + 底边距 8dp + 系统导航栏 insets + 8dp 间隔。
+    // 固定写 88dp 在带三键导航的机型上会被底栏压住页面内容。
+    val floatingBarSpace = 64.dp + 8.dp +
+        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 8.dp
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // 全局玻璃采样源：固定背景层（渐变 + 彩色光斑）。
+        // 全局玻璃采样源：固定背景层（晶体切面 + 光晕 + 棱镜边）。
         // 关键：appBackdrop 只录制这一独立层级，绝不包裹 AnimatedContent——
         // 否则各页面内部的 layerBackdrop 背景层会被嵌套录进 appBackdrop，
         // 形成「appBackdrop 录制页面 → 页面内部 layerBackdrop 又采样自身」的
@@ -297,51 +322,7 @@ fun AppNav() {
                 .fillMaxSize()
                 .layerBackdrop(appBackdrop),
         ) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.linearGradient(
-                            listOf(
-                                MaterialTheme.colorScheme.primaryContainer,
-                                MaterialTheme.colorScheme.tertiaryContainer,
-                                MaterialTheme.colorScheme.surface,
-                            ),
-                        ),
-                    ),
-            )
-            Box(
-                Modifier
-                    .size(GlassBackdropSpec.blobSizes[0])
-                    .align(Alignment.TopStart)
-                    .offset(x = (-50).dp, y = 60.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = blobAlphas[0])),
-            )
-            Box(
-                Modifier
-                    .size(GlassBackdropSpec.blobSizes[1])
-                    .align(Alignment.TopEnd)
-                    .offset(x = 60.dp, y = 200.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.tertiary.copy(alpha = blobAlphas[1])),
-            )
-            Box(
-                Modifier
-                    .size(GlassBackdropSpec.blobSizes[2])
-                    .align(Alignment.BottomStart)
-                    .offset(x = 40.dp, y = (-180).dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.secondary.copy(alpha = blobAlphas[2])),
-            )
-            Box(
-                Modifier
-                    .size(GlassBackdropSpec.blobSizes[3])
-                    .align(Alignment.BottomEnd)
-                    .offset(x = (-60).dp, y = 120.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = blobAlphas[3])),
-            )
+            PrismBackdropBackground()
         }
 
         // 内容区：所有页面共用同一个背景采样层，各页面不再各自录制全屏背景。
@@ -354,40 +335,62 @@ fun AppNav() {
                 .fillMaxSize()
                 .then(
                     if (isTopLevel && !GlassDialogHost.isDialogVisible) {
-                        Modifier.padding(bottom = 88.dp)
+                        Modifier.padding(bottom = floatingBarSpace)
                     } else {
                         Modifier
                     }
                 ),
-            // 方向映射自 android/nav3-recipes 的 animations 示例：
-            // 前进从右进、旧页向左；返回从左进、旧页向右；页签切换用淡入淡出加轻微缩放。
+            // 前进从右进、旧页向左并轻微缩小；返回反向。
+            // 页签切换改为「液面浮起」：新页从下方浮入，旧页向上淡出，配合轻微缩放。
             transitionSpec = {
                 when (navDirection) {
                     -1 ->
                         (slideInHorizontally(
                             initialOffsetX = { -it },
-                            animationSpec = tween(280)
-                        ) + fadeIn(tween(280))) togetherWith
+                            animationSpec = tween(300, easing = FastOutSlowInEasing),
+                        ) + fadeIn(MochiMotionTokens.Fade) + scaleIn(
+                            initialScale = 0.98f,
+                            animationSpec = tween(300, easing = FastOutSlowInEasing),
+                        )) togetherWith
                             (slideOutHorizontally(
                                 targetOffsetX = { it },
-                                animationSpec = tween(280)
-                            ) + fadeOut(tween(280)))
+                                animationSpec = tween(260)
+                            ) + fadeOut(MochiMotionTokens.FadeOut) + scaleOut(
+                                targetScale = 0.98f,
+                                animationSpec = tween(260)
+                            ))
 
                     0 ->
-                        (scaleIn(initialScale = 0.96f, animationSpec = tween(240)) +
-                            fadeIn(tween(240))) togetherWith
-                            (scaleOut(targetScale = 1.04f, animationSpec = tween(200)) +
-                                fadeOut(tween(200)))
+                        (slideInVertically(
+                            initialOffsetY = { it / 16 },
+                            animationSpec = tween(300, easing = FastOutSlowInEasing),
+                        ) + fadeIn(MochiMotionTokens.Fade) + scaleIn(
+                            initialScale = 0.94f,
+                            animationSpec = tween(300, easing = FastOutSlowInEasing),
+                        )) togetherWith
+                            (slideOutVertically(
+                                targetOffsetY = { -it / 18 },
+                                animationSpec = tween(220)
+                            ) + fadeOut(MochiMotionTokens.FadeOut) + scaleOut(
+                                targetScale = 1.04f,
+                                animationSpec = tween(220)
+                            ))
 
                     else ->
                         (slideInHorizontally(
                             initialOffsetX = { it },
-                            animationSpec = tween(280)
-                        ) + fadeIn(tween(280))) togetherWith
+                            animationSpec = tween(300, easing = FastOutSlowInEasing),
+                        ) + fadeIn(MochiMotionTokens.Fade) + scaleIn(
+                            initialScale = 0.98f,
+                            animationSpec = tween(300, easing = FastOutSlowInEasing),
+                        )) togetherWith
                             (slideOutHorizontally(
                                 targetOffsetX = { -it },
-                                animationSpec = tween(280)
-                            ) + fadeOut(tween(280)))
+                                animationSpec = tween(260)
+                            ) + fadeOut(MochiMotionTokens.FadeOut) + scaleOut(
+                                targetScale = 0.98f,
+                                animationSpec = tween(260)
+                            ))
                 }
             },
             label = "nav",
@@ -401,6 +404,9 @@ fun AppNav() {
                 onOpenCheckIn = { selectTab(MainTab.ACHIEVEMENT) },
                 onOpenAbout = { selectTab(MainTab.ABOUT) },
                 onOpenCrazyQuiz = { navigate(CrazyQuizRoute) },
+                onOpenLocalAi = { prompt ->
+                    navigate(LocalAiRoute(prompt, System.currentTimeMillis()))
+                },
                 onStartReview = { reviewDb, wordIds ->
                     navigate(WordStudyRoute(reviewDb, reviewQueue = wordIds))
                 },
@@ -423,6 +429,12 @@ fun AppNav() {
                 onShowNotice = { notice ->
                     dialogQueue = dialogQueue + GlobalDialogState.Notice(notice)
                 },
+            )
+
+            is LocalAiRoute -> LocalAiScreen(
+                initialPrompt = route.initialPrompt,
+                startupToken = route.startupToken,
+                onBack = { back() },
             )
 
             is WordListRoute -> WordListScreen(
@@ -497,7 +509,6 @@ fun AppNav() {
         }   // AnimatedContent 结束
         }   // CompositionLocalProvider 结束
         }   // 内容区结束：底栏与弹窗必须在此之外
-
         // 悬浮式液态玻璃底部导航栏（直接采用库提供的 LiquidBottomTabs）：仅在顶层页面显示。
         // 玻璃弹窗是同窗口覆盖层，底栏在其之后绘制会盖住遮罩，因此弹窗可见时临时隐藏底栏。
         if (isTopLevel && !GlassDialogHost.isDialogVisible) {
@@ -522,7 +533,12 @@ fun AppNav() {
                 ) {
                     MainTab.entries.forEach { tab ->
                         LiquidBottomTab(onClick = { selectTab(tab) }) {
-                            Icon(tab.glassIcon(), tab.glassLabel(), modifier = Modifier.size(24.dp))
+                            Image(
+                                painter = painterResource(tab.glassIconRes()),
+                                contentDescription = tab.glassLabel(),
+                                // 素材自带留白且细节较多，26dp 在 56dp 高的滑块里仍居中且不挤压文字
+                                modifier = Modifier.size(26.dp),
+                            )
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 tab.glassLabel(),
